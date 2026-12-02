@@ -1,4 +1,4 @@
-const LOGGER_BUILD = "1.29";
+const LOGGER_BUILD = "1.30";
 const MAX_BATCH_FILES = 200;
 
 /*
@@ -28,7 +28,7 @@ const state = {
   renameRecords: [],
   manualVendors: [],
   manualOverrides: {},
-  trackerOptions: { hires: [], archivalClass: [] },
+  trackerOptions: { hires: [], archivalClass: [], episode: [] },
 };
 
 function setStatus(message, kind = "") {
@@ -89,31 +89,108 @@ function maybeEnableConnection() {
 
 async function loadManualVendors() {
   if (!state.spreadsheetId) return;
-  const columns = await Promise.all(["F", "K", "L"].map((column) =>
+  const [vendorResponse, hiresResponse] = await Promise.all([
     gapi.client.sheets.spreadsheets.values.get({
       spreadsheetId: state.spreadsheetId,
-      range: quoteSheetName("TAPE LOG") + "!" + column + ":" + column,
-    })
-  ));
-  const uniqueValues = (response) => [...new Set((response.result.values || []).flat()
+      range: quoteSheetName("VENDOR INFO AND RATES") + "!A2:A",
+    }),
+    gapi.client.sheets.spreadsheets.values.get({
+      spreadsheetId: state.spreadsheetId,
+      range: quoteSheetName("TAPE LOG") + "!K2:K",
+    }),
+  ]);
+  const uniqueValues = (values) => [...new Set((values || []).flat()
     .map((value) => String(value || "").trim()).filter(Boolean))]
     .sort((a, b) => a.localeCompare(b));
-  state.manualVendors = uniqueValues(columns[0]);
+  state.manualVendors = uniqueValues(vendorResponse.result.values);
   $("manualVendorOptions").innerHTML = state.manualVendors
     .map((vendor) => '<option value="' + escapeAttribute(vendor) + '"></option>').join("");
   $("manualVendor").disabled = false;
-  [
-    ["manualHires", columns[1], "Choose a HIRES value"],
-    ["manualClass", columns[2], "Choose an archival class"],
-  ].forEach(([id, response, label]) => {
-    const values = uniqueValues(response);
-    if (id === "manualHires") state.trackerOptions.hires = values;
-    if (id === "manualClass") state.trackerOptions.archivalClass = values;
-    $(id).innerHTML = '<option value="">' + label + '</option>' +
-      values.map((value) => '<option value="' + escapeAttribute(value) + '">' + escapeHtml(value) + '</option>').join("");
-    $(id).disabled = false;
-  });
+  const hires = uniqueValues(hiresResponse.result.values);
+  state.trackerOptions.hires = hires;
+  $("manualHires").innerHTML = '<option value="">Choose a HIRES value</option>' +
+    hires.map((value) => '<option value="' + escapeAttribute(value) + '">' + escapeHtml(value) + '</option>').join("");
+  $("manualHires").disabled = false;
+
+  const archivalClasses = ["C", "E", "FU", "PD", "AIGEN"];
+  state.trackerOptions.archivalClass = archivalClasses;
+  $("manualClass").innerHTML = '<option value="">Choose an archival class</option>' +
+    archivalClasses.map((value) => '<option value="' + escapeAttribute(value) + '">' + value + '</option>').join("");
+  $("manualClass").disabled = false;
+
+  await loadManualEpisodeOptions();
   $("applyManualVendorButton").disabled = false;
+}
+
+async function loadManualEpisodeOptions() {
+  const tapeLog = state.tabs.find((tab) => tab.title === "TAPE LOG");
+  if (!tapeLog) {
+    setManualEpisodeControl(false, []);
+    return;
+  }
+  const lastRow = Math.max(2, Number(tapeLog.gridProperties?.rowCount) || 1000);
+  let response;
+  try {
+    response = await gapi.client.sheets.spreadsheets.get({
+      spreadsheetId: state.spreadsheetId,
+      ranges: [quoteSheetName("TAPE LOG") + "!H2:H" + lastRow],
+      includeGridData: true,
+      fields: "sheets(properties(title),data(rowData(values(dataValidation))))",
+    });
+  } catch (error) {
+    console.warn("Could not read Episode/Segment validation; using manual text:", getErrorMessage(error));
+    setManualEpisodeControl(false, []);
+    return;
+  }
+  const sheet = (response.result.sheets || []).find((item) => item.properties?.title === "TAPE LOG");
+  const rules = (sheet?.data || []).flatMap((grid) => grid.rowData || [])
+    .map((row) => row.values?.[0]?.dataValidation).filter(Boolean);
+  const options = [];
+  const rangeReferences = new Set();
+  rules.forEach((rule) => {
+    const condition = rule.condition || {};
+    if (condition.type === "ONE_OF_LIST") {
+      (condition.values || []).forEach((item) => {
+        if (item.userEnteredValue) options.push(item.userEnteredValue);
+      });
+    } else if (condition.type === "ONE_OF_RANGE") {
+      const range = String(condition.values?.[0]?.userEnteredValue || "").replace(/^=/, "").trim();
+      if (range) rangeReferences.add(range);
+    }
+  });
+  for (const range of rangeReferences) {
+    try {
+      const valuesResponse = await gapi.client.sheets.spreadsheets.values.get({
+        spreadsheetId: state.spreadsheetId,
+        range,
+      });
+      (valuesResponse.result.values || []).flat().forEach((value) => {
+        if (value !== undefined && value !== null && String(value).trim()) options.push(String(value));
+      });
+    } catch (error) {
+      console.warn("Could not read the Episode/Segment dropdown source:", getErrorMessage(error));
+    }
+  }
+  const uniqueOptions = [...new Set(options.map((value) => String(value).trim()).filter(Boolean))];
+  state.trackerOptions.episode = uniqueOptions;
+  setManualEpisodeControl(uniqueOptions.length > 0, uniqueOptions);
+}
+
+function setManualEpisodeControl(hasDropdown, options) {
+  const current = $("manualEpisode");
+  if (!current) return;
+  const previousValue = current.value;
+  const replacement = document.createElement(hasDropdown ? "select" : "input");
+  replacement.id = "manualEpisode";
+  if (hasDropdown) {
+    replacement.innerHTML = '<option value="">Choose an Episode/Segment</option>' +
+      options.map((value) => '<option value="' + escapeAttribute(value) + '">' + escapeHtml(value) + '</option>').join("");
+  } else {
+    replacement.type = "text";
+    replacement.placeholder = "Optional episode or segment";
+  }
+  if (options.includes(previousValue)) replacement.value = previousValue;
+  current.replaceWith(replacement);
 }
 
 function requestGoogleAccess() {

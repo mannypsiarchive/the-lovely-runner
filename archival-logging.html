@@ -11,7 +11,7 @@
     <header class="hero">
       <div>
         <div class="eyebrow">ARCHIVAL WORKFLOW TOOL</div>
-        <h1>Archival Logging Helper <span class="version-tag">1.29</span></h1>
+        <h1>Archival Logging Helper <span class="version-tag">1.30</span></h1>
         <p>Connect Archival Tracker, Batch Log and Rename Archival Files.</p>
       </div>
       <a class="button ghost back-home" href="index.html">← All tools</a>
@@ -92,7 +92,7 @@
       <div class="manual-source-panel">
         <div class="field">
           <label for="manualVendor">Choose Manual Vendor/Source</label>
-          <input id="manualVendor" list="manualVendorOptions" placeholder="Type to search Column F sources" disabled>
+          <input id="manualVendor" list="manualVendorOptions" placeholder="Type to search vendor/source list" disabled>
           <datalist id="manualVendorOptions"></datalist>
         </div>
         <p class="manual-source-note">Archival Logger will auto-generate source for Getty, Alamy, Pond5, and Shutterstock. Only use this for other Sources.</p>
@@ -131,7 +131,7 @@
         </div>
         <div class="adjustment-row">
           <label for="manualClass">Archival Class (L)</label>
-          <select id="manualClass" disabled><option value="">Connect a tracker to load Column L values</option></select>
+          <select id="manualClass" disabled><option value="">Connect a tracker to load archival classes</option></select>
           <select id="manualClassMode"><option value="batch">Apply to All</option><option value="range">Apply to Range</option></select>
           <button class="button secondary" data-adjustment="class">Apply</button>
         </div>
@@ -160,6 +160,6 @@
 
   <script src="https://apis.google.com/js/api.js"></script>
   <script src="https://accounts.google.com/gsi/client"></script>
-  <script src="archival-logging.js?v=1.29"></script>
+  <script src="archival-logging.js?v=1.30"></script>
 </body>
 </html>
