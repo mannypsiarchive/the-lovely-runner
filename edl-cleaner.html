@@ -199,6 +199,23 @@
       text-transform: uppercase;
     }
 
+    .picker-recovery-button {
+      position: fixed;
+      top: 18px;
+      right: 18px;
+      z-index: 2147483647;
+      min-height: 44px;
+      padding: 0 16px;
+      border: 1px solid rgba(255, 113, 130, .65);
+      border-radius: 12px;
+      background: #25111a;
+      color: #ffd8de;
+      font: inherit;
+      font-weight: 800;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, .45);
+      cursor: pointer;
+    }
+
     @media (max-width: 720px) {
       .save-options-heading,
       .drive-folder-card {
@@ -217,7 +234,7 @@
     <header class="hero">
       <div>
         <div class="eyebrow">EDL WORKFLOW TOOL</div>
-        <h1>EDL Cleaner <span class="version-tag" id="edlCleanerVersion">1.1.0</span></h1>
+        <h1>EDL Cleaner <span class="version-tag" id="edlCleanerVersion">1.1.1</span></h1>
         <p>Clean, classify, and prepare EDL material.</p>
       </div>
       <div class="hero-actions">
@@ -254,6 +271,7 @@
           <div class="drive-actions">
             <button class="button secondary" id="driveConnectButton" type="button" disabled>Connect Google Drive</button>
             <button class="button secondary" id="chooseFolderButton" type="button" disabled>Choose Google Drive Folder</button>
+            <button class="button secondary" id="useMyDriveRootButton" type="button" disabled>Use My Drive Root</button>
             <button class="button ghost" id="driveDisconnectButton" type="button" disabled>Disconnect</button>
           </div>
 
@@ -271,7 +289,7 @@
           </div>
 
           <div class="drive-note">
-            The EDL is still processed locally. Only the final cleaned workbook data is written to the Google Sheet you create.
+            The EDL is still processed locally. Only the final cleaned workbook data is written to the Google Sheet you create. If the Google folder picker is unavailable, choose Use My Drive Root and move the Sheet later.
           </div>
         </div>
       </section>
@@ -370,9 +388,11 @@
     </section>
   </main>
 
+  <button class="picker-recovery-button hidden" id="pickerRecoveryButton" type="button">Close Folder Picker</button>
+
   <script src="https://apis.google.com/js/api.js"></script>
   <script src="https://accounts.google.com/gsi/client"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-  <script src="app.js?v=1.1.0"></script>
+  <script src="app.js?v=1.1.1"></script>
 </body>
 </html>

@@ -1,5 +1,5 @@
 const FPS = 24;
-const EDL_CLEANER_VERSION = "1.1.0";
+const EDL_CLEANER_VERSION = "1.1.1";
 
 // Reuse the browser-safe Google OAuth configuration already used by the
 // Lovely Runner Archival Logging Helper. Never add a Google client secret to
@@ -43,6 +43,7 @@ const state = {
     sheetId: "",
     sheetUrl: "",
     sheetName: "",
+    activePicker: null,
   },
 };
 
@@ -78,6 +79,7 @@ function updateDriveControls() {
   $("driveConnectButton").disabled = !enabled || !googleReady;
   $("driveConnectButton").textContent = connected ? "Reconnect Google Drive" : "Connect Google Drive";
   $("chooseFolderButton").disabled = !enabled || !connected || !state.google.pickerReady;
+  $("useMyDriveRootButton").disabled = !enabled || !connected;
   $("driveDisconnectButton").disabled = !enabled || !connected;
   $("changeFolderButton").disabled = !enabled || !connected || !state.google.pickerReady;
 
@@ -193,6 +195,32 @@ function disconnectGoogleDrive() {
   updateDriveControls();
 }
 
+function setPickerRecoveryVisible(visible) {
+  const button = $("pickerRecoveryButton");
+  if (!button) return;
+  button.classList.toggle("hidden", !visible);
+}
+
+function closeGoogleFolderPicker(message = "") {
+  try {
+    state.google.activePicker?.setVisible(false);
+  } catch (error) {
+    console.warn("Could not hide Google Picker cleanly", error);
+  }
+  state.google.activePicker = null;
+  setPickerRecoveryVisible(false);
+  if (message) {
+    $("driveConnectionStatus").textContent = message;
+  }
+}
+
+function useMyDriveRoot() {
+  state.google.folderId = "root";
+  state.google.folderName = "My Drive";
+  $("driveConnectionStatus").textContent = "Google Drive connected. The cleaned Google Sheet will be saved in My Drive.";
+  updateDriveControls();
+}
+
 async function openGoogleFolderPicker() {
   try {
     await requestGoogleAccessToken();
@@ -209,7 +237,7 @@ async function openGoogleFolderPicker() {
   const folderView = new google.picker.DocsView(google.picker.ViewId.FOLDERS)
     .setIncludeFolders(true)
     .setSelectFolderEnabled(true)
-    .setEnableDrives(true);
+    .setMode(google.picker.DocsViewMode.LIST);
 
   let builder = new google.picker.PickerBuilder()
     .addView(folderView)
@@ -219,14 +247,24 @@ async function openGoogleFolderPicker() {
     .setTitle("Choose a Google Drive folder")
     .setCallback((data) => {
       const action = data[google.picker.Response.ACTION];
+
+      if (action === google.picker.Action.CANCEL) {
+        closeGoogleFolderPicker("Folder selection cancelled. You can choose a folder again or use My Drive.");
+        return;
+      }
+
       if (action !== google.picker.Action.PICKED) return;
 
       const documents = data[google.picker.Response.DOCUMENTS] || [];
       const folder = documents[0];
-      if (!folder) return;
+      if (!folder) {
+        closeGoogleFolderPicker("No Google Drive folder was selected.");
+        return;
+      }
 
       state.google.folderId = folder[google.picker.Document.ID] || folder.id || "";
       state.google.folderName = folder[google.picker.Document.NAME] || folder.name || "Selected Google Drive folder";
+      closeGoogleFolderPicker();
       $("driveConnectionStatus").textContent = `Selected Google Drive folder: ${state.google.folderName}`;
       updateDriveControls();
     });
@@ -235,7 +273,9 @@ async function openGoogleFolderPicker() {
     builder = builder.setOrigin(window.location.origin);
   }
 
-  builder.build().setVisible(true);
+  state.google.activePicker = builder.build();
+  setPickerRecoveryVisible(true);
+  state.google.activePicker.setVisible(true);
 }
 
 async function googleApiFetch(url, options = {}, retryAuthorization = true) {
@@ -514,7 +554,9 @@ async function createNativeGoogleSheet() {
         body: JSON.stringify({
           name: sheetName,
           mimeType: GOOGLE_SHEETS_MIME,
-          parents: [state.google.folderId],
+          ...(state.google.folderId && state.google.folderId !== "root"
+            ? { parents: [state.google.folderId] }
+            : {}),
         }),
       }
     );
@@ -1462,8 +1504,14 @@ $("copySheetLinkButton").addEventListener("click", () => { void copyGoogleSheetL
 $("saveToDrive").addEventListener("change", updateDriveControls);
 $("driveConnectButton").addEventListener("click", () => { void connectGoogleDrive(); });
 $("chooseFolderButton").addEventListener("click", () => { void openGoogleFolderPicker(); });
+$("useMyDriveRootButton").addEventListener("click", useMyDriveRoot);
 $("changeFolderButton").addEventListener("click", () => { void openGoogleFolderPicker(); });
 $("driveDisconnectButton").addEventListener("click", disconnectGoogleDrive);
+$("pickerRecoveryButton").addEventListener("click", () => {
+  closeGoogleFolderPicker(
+    "Folder picker closed. If it showed ‘API developer key is invalid,’ add this site and https://docs.google.com/* to the API key’s website restrictions, and allow the Google Picker and Drive APIs. You can use My Drive now without the picker."
+  );
+});
 document.querySelectorAll(".in-development").forEach((card) => {
   card.addEventListener("click", handleDevelopmentToolClick);
 });
