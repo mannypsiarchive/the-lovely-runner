@@ -1,5 +1,5 @@
 const FPS = 24;
-const EDL_CLEANER_VERSION = "1.0.10";
+const EDL_CLEANER_VERSION = "1.0.11";
 
 const REVIEW_CATEGORIES = [
   "Production Shot Footage",
@@ -408,7 +408,9 @@ function isProduction(reel) {
   // Three-character show prefix + YYMMDD + production clip metadata.
   // Example: HSF-260801-B0002~85789317
   if (/^HSF[_-]\d{6}[_-].+/i.test(s)) return true;
-  if (/^[A-Z0-9]{4,7}[_-]\d{6}[_-].+/i.test(s)) return true;
+  // Four-to-seven-character show prefix + compact YYMMDD or YYYYMMDD date.
+  // Examples: MUDT-260721-A0060002~85570518 and MUDT_20261103_A0060002~87209374
+  if (/^[A-Z0-9]{4,7}[_-](?:\d{6}|\d{8})[_-].+/i.test(s)) return true;
   if (/^[A-Z0-9]{4}[A-Z0-9]{4}_\d{6}[A-Z0-9_-]*$/i.test(s)) return true;
   if (/^\d{6,8}C\d{1,3}(?:[_-].+)/i.test(s)) return true;
   if (/^[AB]\d{3}_\d{8}_C\d{3}$/i.test(s)) return true;
