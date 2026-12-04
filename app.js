@@ -1,5 +1,17 @@
 const FPS = 24;
-const EDL_CLEANER_VERSION = "1.0.11";
+const EDL_CLEANER_VERSION = "1.1.0";
+
+// Reuse the browser-safe Google OAuth configuration already used by the
+// Lovely Runner Archival Logging Helper. Never add a Google client secret to
+// browser code.
+const GOOGLE_CLIENT_ID = "154634144934-9hg9o4ra7uriu5hrivaaj73mduj7udf4.apps.googleusercontent.com";
+const GOOGLE_API_KEY = "AIzaSyCh8ia27PwiWJkPCypoUyvj5TD8YJVjJSc";
+const GOOGLE_APP_ID = "154634144934";
+const GOOGLE_SCOPES = [
+  "https://www.googleapis.com/auth/drive.file",
+  "https://www.googleapis.com/auth/spreadsheets",
+].join(" ");
+const GOOGLE_SHEETS_MIME = "application/vnd.google-apps.spreadsheet";
 
 const REVIEW_CATEGORIES = [
   "Production Shot Footage",
@@ -18,6 +30,20 @@ const state = {
   reviewIndex: 0,
   history: [],
   outputName: "EDL_Cleaned.xlsx",
+  originalEdlName: "",
+  finishing: false,
+  lastWorkbook: null,
+  lastOutputName: "",
+  google: {
+    tokenClient: null,
+    accessToken: null,
+    pickerReady: false,
+    folderId: "",
+    folderName: "",
+    sheetId: "",
+    sheetUrl: "",
+    sheetName: "",
+  },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -27,6 +53,544 @@ function setStatus(text, percent = null) {
   $("progressText").textContent = text;
   if (percent !== null) {
     $("progressBar").style.width = `${Math.max(0, Math.min(100, percent))}%`;
+  }
+}
+
+
+function saveToDriveEnabled() {
+  return Boolean($("saveToDrive")?.checked);
+}
+
+function outputFileName() {
+  return ($("outputName").value.trim() || "EDL_Cleaned.xlsx").replace(/\.xlsx$/i, "") + ".xlsx";
+}
+
+function googleSheetName() {
+  return outputFileName().replace(/\.xlsx$/i, "");
+}
+
+function updateDriveControls() {
+  const enabled = saveToDriveEnabled();
+  const googleReady = Boolean(state.google.tokenClient);
+  const connected = Boolean(state.google.accessToken);
+
+  $("drivePanel").classList.toggle("is-disabled", !enabled);
+  $("driveConnectButton").disabled = !enabled || !googleReady;
+  $("driveConnectButton").textContent = connected ? "Reconnect Google Drive" : "Connect Google Drive";
+  $("chooseFolderButton").disabled = !enabled || !connected || !state.google.pickerReady;
+  $("driveDisconnectButton").disabled = !enabled || !connected;
+  $("changeFolderButton").disabled = !enabled || !connected || !state.google.pickerReady;
+
+  const hasFolder = Boolean(state.google.folderId);
+
+  if (!enabled) {
+    $("driveConnectionStatus").textContent = "Turn on Google Drive saving to connect an account.";
+  } else if (!googleReady) {
+    $("driveConnectionStatus").textContent = "Google authorization is still loading…";
+  } else if (!connected) {
+    $("driveConnectionStatus").textContent = "Connect Google Drive, then choose the folder where the native Google Sheet should be saved.";
+  } else if (!state.google.pickerReady) {
+    $("driveConnectionStatus").textContent = "Google Drive connected. The folder picker is still loading…";
+  } else if (hasFolder) {
+    $("driveConnectionStatus").textContent = `Google Drive connected. Selected folder: ${state.google.folderName || "Google Drive folder"}.`;
+  } else {
+    $("driveConnectionStatus").textContent = "Google Drive connected. Choose a destination folder.";
+  }
+
+  $("driveFolderCard").classList.toggle("hidden", !hasFolder);
+  if (hasFolder) {
+    $("driveFolderName").textContent = state.google.folderName || "Selected Google Drive folder";
+    $("driveFolderStatus").textContent = "The cleaned native Google Sheet will be created in this folder.";
+    $("driveFolderId").textContent = state.google.folderId;
+  }
+}
+
+function initializeGoogleIntegration() {
+  if (window.gapi) {
+    gapi.load("picker", {
+      callback: () => {
+        state.google.pickerReady = true;
+        updateDriveControls();
+      },
+      onerror: () => {
+        state.google.pickerReady = false;
+        if (saveToDriveEnabled()) {
+          $("driveConnectionStatus").textContent = "Google Picker could not load. Confirm that the Google Picker API is enabled for this project.";
+        }
+        updateDriveControls();
+      },
+    });
+  }
+
+  if (window.google?.accounts?.oauth2) {
+    state.google.tokenClient = google.accounts.oauth2.initTokenClient({
+      client_id: GOOGLE_CLIENT_ID,
+      scope: GOOGLE_SCOPES,
+      callback: () => {},
+      error_callback: (error) => {
+        console.error("Google authorization error", error);
+      },
+    });
+  }
+
+  updateDriveControls();
+}
+
+function requestGoogleAccessToken(forceConsent = false) {
+  if (state.google.accessToken && !forceConsent) {
+    return Promise.resolve(state.google.accessToken);
+  }
+
+  if (!state.google.tokenClient) {
+    return Promise.reject(new Error("Google authorization is still loading. Refresh the page and try again."));
+  }
+
+  return new Promise((resolve, reject) => {
+    state.google.tokenClient.callback = (response) => {
+      if (response?.error) {
+        reject(new Error(response.error_description || response.error));
+        return;
+      }
+
+      state.google.accessToken = response.access_token;
+      updateDriveControls();
+      resolve(state.google.accessToken);
+    };
+
+    state.google.tokenClient.error_callback = (error) => {
+      reject(new Error(error?.message || error?.type || "Google authorization was cancelled or blocked."));
+    };
+
+    state.google.tokenClient.requestAccessToken({
+      prompt: forceConsent || !state.google.accessToken ? "consent" : "",
+    });
+  });
+}
+
+async function connectGoogleDrive() {
+  try {
+    $("driveConnectionStatus").textContent = "Connecting Google Drive…";
+    await requestGoogleAccessToken(Boolean(state.google.accessToken));
+    $("driveConnectionStatus").textContent = "Google Drive connected. Choose a destination folder.";
+    updateDriveControls();
+  } catch (error) {
+    $("driveConnectionStatus").textContent = `Google Drive connection failed: ${error.message || error}`;
+  }
+}
+
+function disconnectGoogleDrive() {
+  const token = state.google.accessToken;
+  if (token && window.google?.accounts?.oauth2) {
+    google.accounts.oauth2.revoke(token, () => {});
+  }
+
+  state.google.accessToken = null;
+  state.google.folderId = "";
+  state.google.folderName = "";
+  state.google.sheetId = "";
+  state.google.sheetUrl = "";
+  state.google.sheetName = "";
+  updateDriveControls();
+}
+
+async function openGoogleFolderPicker() {
+  try {
+    await requestGoogleAccessToken();
+  } catch (error) {
+    $("driveConnectionStatus").textContent = `Google Drive connection failed: ${error.message || error}`;
+    return;
+  }
+
+  if (!state.google.pickerReady || !window.google?.picker) {
+    $("driveConnectionStatus").textContent = "The Google Drive folder picker is not ready. Confirm that the Google Picker API is enabled.";
+    return;
+  }
+
+  const folderView = new google.picker.DocsView(google.picker.ViewId.FOLDERS)
+    .setIncludeFolders(true)
+    .setSelectFolderEnabled(true)
+    .setEnableDrives(true);
+
+  let builder = new google.picker.PickerBuilder()
+    .addView(folderView)
+    .setOAuthToken(state.google.accessToken)
+    .setDeveloperKey(GOOGLE_API_KEY)
+    .setAppId(GOOGLE_APP_ID)
+    .setTitle("Choose a Google Drive folder")
+    .setCallback((data) => {
+      const action = data[google.picker.Response.ACTION];
+      if (action !== google.picker.Action.PICKED) return;
+
+      const documents = data[google.picker.Response.DOCUMENTS] || [];
+      const folder = documents[0];
+      if (!folder) return;
+
+      state.google.folderId = folder[google.picker.Document.ID] || folder.id || "";
+      state.google.folderName = folder[google.picker.Document.NAME] || folder.name || "Selected Google Drive folder";
+      $("driveConnectionStatus").textContent = `Selected Google Drive folder: ${state.google.folderName}`;
+      updateDriveControls();
+    });
+
+  if (window.location.origin && window.location.origin !== "null") {
+    builder = builder.setOrigin(window.location.origin);
+  }
+
+  builder.build().setVisible(true);
+}
+
+async function googleApiFetch(url, options = {}, retryAuthorization = true) {
+  if (!state.google.accessToken) {
+    await requestGoogleAccessToken();
+  }
+
+  const headers = new Headers(options.headers || {});
+  headers.set("Authorization", `Bearer ${state.google.accessToken}`);
+
+  const response = await fetch(url, {
+    ...options,
+    headers,
+  });
+
+  if (response.status === 401 && retryAuthorization) {
+    state.google.accessToken = null;
+    updateDriveControls();
+    await requestGoogleAccessToken();
+    return googleApiFetch(url, options, false);
+  }
+
+  if (!response.ok) {
+    let detail = "";
+    try {
+      const payload = await response.json();
+      detail = payload?.error?.message || payload?.error_description || JSON.stringify(payload);
+    } catch {
+      detail = await response.text();
+    }
+    throw new Error(detail || `Google API request failed (${response.status}).`);
+  }
+
+  if (response.status === 204) return null;
+  return response.json();
+}
+
+function workbookArrays() {
+  const headers = ["Num", "Reel", "Type", "Tracks", "Src In", "Src Out", "Dst In", "Dst Out", "Src Dur", ""];
+  return {
+    original: [
+      headers,
+      ...state.events.map((e) => [
+        e.num,
+        e.reel,
+        e.type,
+        e.tracks,
+        e.srcIn,
+        e.srcOut,
+        e.dstIn,
+        e.dstOut,
+        e.srcDur,
+        e.comment,
+      ]),
+    ],
+    cleaned: [
+      headers,
+      ...state.rows.map((row) => row.slice(0, 10)),
+    ],
+  };
+}
+
+async function ensureGoogleSheetStructure(spreadsheetId) {
+  let spreadsheet = await googleApiFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties`
+  );
+
+  const sheets = spreadsheet.sheets || [];
+  const titles = new Set(sheets.map((sheet) => sheet.properties?.title));
+  const requests = [];
+
+  if (!titles.has("EDL")) {
+    const firstSheet = sheets[0]?.properties;
+    if (firstSheet) {
+      requests.push({
+        updateSheetProperties: {
+          properties: {
+            sheetId: firstSheet.sheetId,
+            title: "EDL",
+          },
+          fields: "title",
+        },
+      });
+    } else {
+      requests.push({ addSheet: { properties: { title: "EDL" } } });
+    }
+  }
+
+  if (!titles.has("EDL - Cleaned")) {
+    requests.push({ addSheet: { properties: { title: "EDL - Cleaned" } } });
+  }
+
+  if (requests.length) {
+    await googleApiFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ requests }),
+      }
+    );
+  }
+
+  spreadsheet = await googleApiFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=sheets.properties`
+  );
+  return spreadsheet.sheets || [];
+}
+
+function quotedSheetName(name) {
+  return `'${String(name).replaceAll("'", "''")}'`;
+}
+
+async function writeRowsToGoogleSheet(spreadsheetId, sheetName, rows) {
+  const chunkSize = 500;
+  for (let offset = 0; offset < rows.length; offset += chunkSize) {
+    const chunk = rows.slice(offset, offset + chunkSize);
+    await googleApiFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          valueInputOption: "RAW",
+          data: [
+            {
+              range: `${quotedSheetName(sheetName)}!A${offset + 1}`,
+              majorDimension: "ROWS",
+              values: chunk,
+            },
+          ],
+        }),
+      }
+    );
+  }
+}
+
+
+async function resizeGoogleSheets(spreadsheetId, sheets, data) {
+  const targetRows = {
+    "EDL": Math.max(1000, data.original.length),
+    "EDL - Cleaned": Math.max(1000, data.cleaned.length),
+  };
+  const requests = [];
+
+  for (const sheet of sheets) {
+    const properties = sheet.properties || {};
+    if (!targetRows[properties.title]) continue;
+    requests.push({
+      updateSheetProperties: {
+        properties: {
+          sheetId: properties.sheetId,
+          gridProperties: {
+            rowCount: targetRows[properties.title],
+            columnCount: Math.max(10, properties.gridProperties?.columnCount || 0),
+          },
+        },
+        fields: "gridProperties(rowCount,columnCount)",
+      },
+    });
+  }
+
+  if (!requests.length) return;
+  await googleApiFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ requests }),
+    }
+  );
+}
+
+async function formatGoogleSheets(spreadsheetId, sheets) {
+  const requests = [];
+  for (const sheet of sheets) {
+    const properties = sheet.properties || {};
+    if (!['EDL', 'EDL - Cleaned'].includes(properties.title)) continue;
+
+    requests.push(
+      {
+        updateSheetProperties: {
+          properties: {
+            sheetId: properties.sheetId,
+            gridProperties: { frozenRowCount: 1 },
+          },
+          fields: "gridProperties.frozenRowCount",
+        },
+      },
+      {
+        repeatCell: {
+          range: {
+            sheetId: properties.sheetId,
+            startRowIndex: 0,
+            endRowIndex: 1,
+            startColumnIndex: 0,
+            endColumnIndex: 10,
+          },
+          cell: {
+            userEnteredFormat: {
+              textFormat: { bold: true },
+              backgroundColor: { red: 0.88, green: 0.91, blue: 0.98 },
+            },
+          },
+          fields: "userEnteredFormat(textFormat,backgroundColor)",
+        },
+      },
+      {
+        autoResizeDimensions: {
+          dimensions: {
+            sheetId: properties.sheetId,
+            dimension: "COLUMNS",
+            startIndex: 0,
+            endIndex: 10,
+          },
+        },
+      }
+    );
+  }
+
+  if (!requests.length) return;
+  await googleApiFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ requests }),
+    }
+  );
+}
+
+function rememberLovelyRunnerWorkspace() {
+  if (!state.google.sheetId || !state.google.sheetUrl) return;
+
+  const workspace = {
+    cleanedSheetId: state.google.sheetId,
+    cleanedSheetUrl: state.google.sheetUrl,
+    cleanedSheetName: state.google.sheetName,
+    driveFolderId: state.google.folderId,
+    driveFolderName: state.google.folderName,
+    originalEdlName: state.originalEdlName,
+    outputName: state.lastOutputName,
+    cleanerVersion: EDL_CLEANER_VERSION,
+    updatedAt: new Date().toISOString(),
+  };
+
+  localStorage.setItem("lovelyRunnerWorkspace", JSON.stringify(workspace));
+  updateNextToolLinks();
+}
+
+function updateNextToolLinks() {
+  const sheetId = state.google.sheetId;
+  document.querySelectorAll("[data-tool-path]").forEach((card) => {
+    const path = card.dataset.toolPath;
+    card.href = sheetId
+      ? `${path}?cleanedSheetId=${encodeURIComponent(sheetId)}`
+      : path;
+  });
+}
+
+async function createNativeGoogleSheet() {
+  if (!saveToDriveEnabled()) return null;
+  if (!state.google.folderId) {
+    throw new Error("Choose a Google Drive folder before saving the cleaned EDL as a Google Sheet.");
+  }
+
+  await requestGoogleAccessToken();
+  const sheetName = googleSheetName();
+
+  if (!state.google.sheetId) {
+    const created = await googleApiFetch(
+      "https://www.googleapis.com/drive/v3/files?fields=id,name,webViewLink&supportsAllDrives=true",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: sheetName,
+          mimeType: GOOGLE_SHEETS_MIME,
+          parents: [state.google.folderId],
+        }),
+      }
+    );
+
+    state.google.sheetId = created.id;
+    state.google.sheetName = created.name || sheetName;
+    state.google.sheetUrl = created.webViewLink || `https://docs.google.com/spreadsheets/d/${created.id}/edit`;
+  }
+
+  const sheets = await ensureGoogleSheetStructure(state.google.sheetId);
+  const data = workbookArrays();
+  await resizeGoogleSheets(state.google.sheetId, sheets, data);
+  await writeRowsToGoogleSheet(state.google.sheetId, "EDL", data.original);
+  await writeRowsToGoogleSheet(state.google.sheetId, "EDL - Cleaned", data.cleaned);
+  await formatGoogleSheets(state.google.sheetId, sheets);
+  rememberLovelyRunnerWorkspace();
+
+  return {
+    id: state.google.sheetId,
+    name: state.google.sheetName,
+    url: state.google.sheetUrl,
+  };
+}
+
+function resetDriveCompletion() {
+  $("driveResult").className = "drive-result hidden";
+  $("driveResultTitle").textContent = "Google Drive";
+  $("driveResultText").textContent = "";
+  $("openSheetButton").classList.add("hidden");
+  $("copySheetLinkButton").classList.add("hidden");
+  $("retryDriveButton").classList.add("hidden");
+}
+
+function showDriveSuccess(result) {
+  $("driveResult").className = "drive-result success";
+  $("driveResultTitle").textContent = "Google Sheet created";
+  $("driveResultText").textContent = `${result.name} was saved to ${state.google.folderName || "the selected Google Drive folder"}.`;
+  $("openSheetButton").href = result.url;
+  $("openSheetButton").classList.remove("hidden");
+  $("copySheetLinkButton").classList.remove("hidden");
+  $("retryDriveButton").classList.add("hidden");
+}
+
+function showDriveError(error) {
+  $("driveResult").className = "drive-result error";
+  $("driveResultTitle").textContent = "The Excel was created, but Google Drive needs attention";
+  $("driveResultText").textContent = error.message || String(error);
+  $("openSheetButton").classList.add("hidden");
+  $("copySheetLinkButton").classList.add("hidden");
+  $("retryDriveButton").classList.remove("hidden");
+}
+
+async function retryGoogleDriveSave() {
+  try {
+    $("retryDriveButton").disabled = true;
+    $("driveResultTitle").textContent = "Saving to Google Drive…";
+    $("driveResultText").textContent = "Creating and populating the native Google Sheet.";
+    const result = await createNativeGoogleSheet();
+    showDriveSuccess(result);
+  } catch (error) {
+    showDriveError(error);
+  } finally {
+    $("retryDriveButton").disabled = false;
+  }
+}
+
+async function copyGoogleSheetLink() {
+  if (!state.google.sheetUrl) return;
+  try {
+    await navigator.clipboard.writeText(state.google.sheetUrl);
+    $("copySheetLinkButton").textContent = "Link Copied";
+    setTimeout(() => {
+      $("copySheetLinkButton").textContent = "Copy Google Sheet Link";
+    }, 1600);
+  } catch {
+    window.prompt("Copy this Google Sheet link:", state.google.sheetUrl);
   }
 }
 
@@ -612,7 +1176,7 @@ function updateReviewStats() {
 
 function showReviewItem() {
   if (state.reviewIndex >= state.reviewQueue.length) {
-    finishAndDownload();
+    void finishAndDownload();
     return;
   }
 
@@ -650,12 +1214,31 @@ function applyReviewDecision(reel, decision) {
 async function readSelectedEDL() {
   const file = $("edlFile").files[0];
   if (!file) throw new Error("Please select an EDL.");
+  state.originalEdlName = file.name;
   const text = await file.text();
   return parseEDL(text);
 }
 
 async function createDocument() {
   try {
+    if (saveToDriveEnabled()) {
+      if (!state.google.accessToken) {
+        throw new Error("Connect Google Drive before creating the document, or turn off Google Drive saving.");
+      }
+      if (!state.google.folderId) {
+        throw new Error("Choose the Google Drive folder where the cleaned native Google Sheet should be saved.");
+      }
+    }
+
+    state.finishing = false;
+    state.lastWorkbook = null;
+    state.lastOutputName = "";
+    state.google.sheetId = "";
+    state.google.sheetUrl = "";
+    state.google.sheetName = "";
+    resetDriveCompletion();
+    $("completeCard").classList.add("hidden");
+
     setStatus("Reading EDL...", 10);
     state.events = await readSelectedEDL();
     if (!state.events.length) throw new Error("No EDL events were found.");
@@ -700,7 +1283,7 @@ async function createDocument() {
 
     if (!state.reviewQueue.length) {
       setStatus("Creating document...", 90);
-      finishAndDownload();
+      void finishAndDownload();
       return;
     }
 
@@ -764,46 +1347,65 @@ function skipAllRows() {
   saveHistoryWithMeta();
   skippedCount += state.reviewQueue.length - state.reviewIndex;
   state.reviewIndex = state.reviewQueue.length;
-  finishAndDownload();
+  void finishAndDownload();
 }
 
 function buildWorkbook() {
-  const headers = ["Num", "Reel", "Type", "Tracks", "Src In", "Src Out", "Dst In", "Dst Out", "Src Dur", ""];
-  const data = [headers, ...state.rows.map((row) => row.slice(0, 10))];
-
+  const data = workbookArrays();
   const wb = XLSX.utils.book_new();
-  const wsOriginal = XLSX.utils.aoa_to_sheet([
-    headers,
-    ...state.events.map((e) => [
-      e.num,
-      e.reel,
-      e.type,
-      e.tracks,
-      e.srcIn,
-      e.srcOut,
-      e.dstIn,
-      e.dstOut,
-      e.srcDur,
-      e.comment,
-    ]),
-  ]);
-
-  const wsClean = XLSX.utils.aoa_to_sheet(data);
+  const wsOriginal = XLSX.utils.aoa_to_sheet(data.original);
+  const wsClean = XLSX.utils.aoa_to_sheet(data.cleaned);
 
   XLSX.utils.book_append_sheet(wb, wsOriginal, "EDL");
   XLSX.utils.book_append_sheet(wb, wsClean, "EDL - Cleaned");
   return wb;
 }
 
-function finishAndDownload() {
-  const wb = buildWorkbook();
-  const name = ($( "outputName" ).value.trim() || "EDL_Cleaned.xlsx").replace(/\.xlsx$/i, "") + ".xlsx";
-  XLSX.writeFile(wb, name);
-  setStatus("Hwaiting!", 100);
-  $("reviewCard").classList.add("hidden");
-  $("completeCard").classList.remove("hidden");
-  const s = state.stats || {};
-  $("completeSummary").textContent = `The document was created as ${name}. ${s.original ?? 0} original events were read; ${s.audioRemoved ?? 0} non-archival audio rows, ${s.vRemoved ?? 0} unwanted V rows, and ${s.duplicateAudioRemoved ?? 0} duplicate archival audio rows were removed. ${classifiedCount} rows were classified during review, ${deletedCount} were deleted, and ${skippedCount} were skipped.`;
+async function finishAndDownload() {
+  if (state.finishing) return;
+  state.finishing = true;
+
+  try {
+    const wb = buildWorkbook();
+    const name = outputFileName();
+    state.lastWorkbook = wb;
+    state.lastOutputName = name;
+
+    // The local Excel is always created first. Google Drive is optional and
+    // cannot block the core EDL Cleaner output.
+    XLSX.writeFile(wb, name);
+
+    $("reviewCard").classList.add("hidden");
+    $("completeCard").classList.remove("hidden");
+    const s = state.stats || {};
+    $("completeSummary").textContent = `The document was created as ${name}. ${s.original ?? 0} original events were read; ${s.audioRemoved ?? 0} non-archival audio rows, ${s.vRemoved ?? 0} unwanted V rows, and ${s.duplicateAudioRemoved ?? 0} duplicate archival audio rows were removed. ${classifiedCount} rows were classified during review, ${deletedCount} were deleted, and ${skippedCount} were skipped.`;
+
+    if (saveToDriveEnabled()) {
+      $("driveResult").className = "drive-result";
+      $("driveResultTitle").textContent = "Saving to Google Drive…";
+      $("driveResultText").textContent = "Creating the native Google Sheet and writing the EDL and EDL - Cleaned tabs.";
+      setStatus("Saving Google Sheet…", 94);
+
+      try {
+        const result = await createNativeGoogleSheet();
+        showDriveSuccess(result);
+      } catch (error) {
+        console.error("Google Drive save failed", error);
+        showDriveError(error);
+      }
+    } else {
+      resetDriveCompletion();
+    }
+
+    setStatus("Hwaiting!", 100);
+  } finally {
+    state.finishing = false;
+  }
+}
+
+function downloadExcelAgain() {
+  if (!state.lastWorkbook) return;
+  XLSX.writeFile(state.lastWorkbook, state.lastOutputName || outputFileName());
 }
 
 function startOver() {
@@ -812,6 +1414,13 @@ function startOver() {
   state.reviewQueue = [];
   state.reviewIndex = 0;
   state.history = [];
+  state.originalEdlName = "";
+  state.finishing = false;
+  state.lastWorkbook = null;
+  state.lastOutputName = "";
+  state.google.sheetId = "";
+  state.google.sheetUrl = "";
+  state.google.sheetName = "";
   classifiedCount = 0;
   deletedCount = 0;
   skippedCount = 0;
@@ -820,7 +1429,19 @@ function startOver() {
   $("reviewCard").classList.add("hidden");
   $("completeCard").classList.add("hidden");
   $("setupCard").classList.remove("hidden");
+  resetDriveCompletion();
+  updateDriveControls();
   setStatus("Ready", 0);
+}
+
+function handleDevelopmentToolClick(event) {
+  event.preventDefault();
+  const card = event.currentTarget;
+  const toolName = card.querySelector("strong")?.textContent || "This Lovely Runner tool";
+  const sheetMessage = state.google.sheetId
+    ? "The cleaned Google Sheet connection is saved in the current Lovely Runner workspace and will be handed to this tool when it is activated."
+    : "Create a cleaned Google Sheet first if you want future tools to inherit it automatically.";
+  alert(`${toolName} is currently in development.\n\n${sheetMessage}`);
 }
 
 const versionTag = $("edlCleanerVersion");
@@ -835,6 +1456,17 @@ $("deleteButton").addEventListener("click", deleteRows);
 $("skipButton").addEventListener("click", skipRows);
 $("skipAllButton").addEventListener("click", skipAllRows);
 $("startOverButton").addEventListener("click", startOver);
+$("downloadAgainButton").addEventListener("click", downloadExcelAgain);
+$("retryDriveButton").addEventListener("click", () => { void retryGoogleDriveSave(); });
+$("copySheetLinkButton").addEventListener("click", () => { void copyGoogleSheetLink(); });
+$("saveToDrive").addEventListener("change", updateDriveControls);
+$("driveConnectButton").addEventListener("click", () => { void connectGoogleDrive(); });
+$("chooseFolderButton").addEventListener("click", () => { void openGoogleFolderPicker(); });
+$("changeFolderButton").addEventListener("click", () => { void openGoogleFolderPicker(); });
+$("driveDisconnectButton").addEventListener("click", disconnectGoogleDrive);
+document.querySelectorAll(".in-development").forEach((card) => {
+  card.addEventListener("click", handleDevelopmentToolClick);
+});
 $("closeButton").addEventListener("click", () => {
   window.close();
   setStatus("You can close this browser tab/window.");
@@ -842,3 +1474,16 @@ $("closeButton").addEventListener("click", () => {
 $("outputName").addEventListener("input", (e) => {
   state.outputName = e.target.value;
 });
+$("edlFile").addEventListener("change", () => {
+  const file = $("edlFile").files[0];
+  if (!file) return;
+  state.originalEdlName = file.name;
+  if (!$("outputName").value.trim() || $("outputName").value === "EDL_Cleaned.xlsx") {
+    const baseName = file.name.replace(/\.(?:edl|txt)$/i, "");
+    $("outputName").value = `${baseName}_Cleaned.xlsx`;
+    state.outputName = $("outputName").value;
+  }
+});
+
+updateNextToolLinks();
+initializeGoogleIntegration();
