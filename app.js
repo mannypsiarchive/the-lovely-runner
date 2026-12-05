@@ -1,5 +1,5 @@
 const FPS = 24;
-const EDL_CLEANER_VERSION = "1.1.1";
+const EDL_CLEANER_VERSION = "1.1.2";
 
 // Reuse the browser-safe Google OAuth configuration already used by the
 // Lovely Runner Archival Logging Helper. Never add a Google client secret to
@@ -234,13 +234,26 @@ async function openGoogleFolderPicker() {
     return;
   }
 
-  const folderView = new google.picker.DocsView(google.picker.ViewId.FOLDERS)
+  const makeFolderView = () => new google.picker.DocsView(google.picker.ViewId.FOLDERS)
     .setIncludeFolders(true)
     .setSelectFolderEnabled(true)
+    .setMimeTypes("application/vnd.google-apps.folder")
     .setMode(google.picker.DocsViewMode.LIST);
 
+  // Separate views: shared-drive mode must not be combined with setParent or setOwnedByMe.
+  const myDriveView = makeFolderView();
+  myDriveView.setParent("root");
+  const sharedDrivesView = makeFolderView().setEnableDrives(true);
+  const sharedWithMeView = makeFolderView().setOwnedByMe(false);
+  // Labels are best-effort: Google may use its own localized navigation labels.
+  for (const [view, label] of [[myDriveView, "My Drive"], [sharedDrivesView, "Shared Drives"], [sharedWithMeView, "Shared with me"]]) {
+    if (typeof view.setLabel === "function") view.setLabel(label);
+  }
+
   let builder = new google.picker.PickerBuilder()
-    .addView(folderView)
+    .addView(myDriveView)
+    .addView(sharedDrivesView)
+    .addView(sharedWithMeView)
     .setOAuthToken(state.google.accessToken)
     .setDeveloperKey(GOOGLE_API_KEY)
     .setAppId(GOOGLE_APP_ID)
