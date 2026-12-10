@@ -1,4 +1,4 @@
-const LOGGER_BUILD = "1.30";
+const LOGGER_BUILD = "1.31";
 const MAX_BATCH_FILES = 200;
 
 /*
@@ -349,6 +349,13 @@ function getClipRows() {
   });
 }
 
+// Rebuild batch targets from the current ARC start and full selected file list.
+// Do not use the async preview cache here: it can lag behind a changed ARC start
+// or a newly selected folder while the preview metadata is still loading.
+function getCurrentBatchRows() {
+  return getClipRows();
+}
+
 async function prepareClipRows() {
   const baseRows = await Promise.all(getClipRows().map(async (row) => ({
     ...row,
@@ -669,7 +676,7 @@ async function applyManualVendor() {
   const mode = document.querySelector('input[name="manualApplyMode"]:checked')?.value || "batch";
   let rows;
   if (mode === "batch") {
-    rows = state.clipRows?.length ? state.clipRows : getClipRows();
+    rows = getCurrentBatchRows();
   } else {
     const start = Number($("manualStart").value);
     const end = Number($("manualEnd").value);
@@ -715,7 +722,7 @@ async function applyTrackerAdjustment(type) {
   const mode = $(config.mode).value;
   let rows;
   if (mode === "batch") {
-    rows = state.clipRows?.length ? state.clipRows : getClipRows();
+    rows = getCurrentBatchRows();
   } else {
     const start = Number($("adjustmentStart").value);
     const end = Number($("adjustmentEnd").value);
@@ -737,7 +744,12 @@ async function applyTrackerAdjustment(type) {
     await batchUpdateSheetValues(data);
     rows.forEach((row) => { state.manualOverrides[row.row] = { ...(state.manualOverrides[row.row] || {}), [config.column]: value }; });
     if (mode === "batch") await updateClipPreview();
-    $("adjustmentStatus").textContent = "Applied " + value + " to " + rows.length + " row" + (rows.length === 1 ? "" : "s") + " in Column " + config.column + ".";
+    const arcStart = rows.length ? rows[0].row - 1 : null;
+    const arcEnd = rows.length ? rows[rows.length - 1].row - 1 : null;
+    const arcSpan = rows.length
+      ? " (ARC" + formatArcNumber(arcStart) + (arcEnd === arcStart ? "" : "–ARC" + formatArcNumber(arcEnd)) + ")"
+      : "";
+    $("adjustmentStatus").textContent = "Applied " + value + " to " + rows.length + " row" + (rows.length === 1 ? "" : "s") + " in Column " + config.column + arcSpan + ".";
   } catch (error) {
     $("adjustmentStatus").textContent = "Adjustment failed: " + getErrorMessage(error);
   }
@@ -783,6 +795,10 @@ async function logTestClips() {
     // Re-read Column O immediately before writing so a link added after the
     // preview is still used for Vendor/Source and Description.
     const rows = await prepareClipRows();
+    const expectedRows = getCurrentBatchRows();
+    if (rows.length !== expectedRows.length || rows.some((item, index) => item.row !== expectedRows[index].row)) {
+      throw new Error("The selected files or ARC start changed while the preview was loading. Refresh the preview and try again.");
+    }
     state.clipRows = rows;
     const previous = await readTrackerValues(rows);
     state.undoSnapshot = { rows: previous, renameRecords: [] };
