@@ -595,6 +595,7 @@ async function createNativeGoogleSheet() {
 }
 
 function resetDriveCompletion() {
+  $("costReportTool").href = "cost-legal.html";
   $("driveResult").className = "drive-result hidden";
   $("driveResultTitle").textContent = "Google Drive";
   $("driveResultText").textContent = "";
@@ -604,6 +605,7 @@ function resetDriveCompletion() {
 }
 
 function showDriveSuccess(result) {
+  $("costReportTool").href = "cost-legal.html?edl=" + encodeURIComponent(result.url);
   $("driveResult").className = "drive-result success";
   $("driveResultTitle").textContent = "Google Sheet created";
   $("driveResultText").textContent = `${result.name} was saved to ${state.google.folderName || "the selected Google Drive folder"}.`;

@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Cost Report and Legal Flag Generator · The Lovely Runner</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="cost-legal.css">
+</head>
+<body>
+<main class="app-shell cost-shell">
+  <a class="dev-back-link" href="index.html">← All tools</a>
+  <header class="hero">
+    <div>
+      <div class="eyebrow">ARCHIVAL WORKFLOW SUITE</div>
+      <h1>Cost Report and Legal Flag Generator <span class="version-tag">1.0</span></h1>
+      <p>Estimate episode archival costs from a cleaned EDL, Tape Log, and Vendor Grid.</p>
+    </div>
+  </header>
+  <section class="card cost-card" aria-labelledby="inputsHeading">
+    <h2 id="inputsHeading">Episode inputs</h2>
+    <div class="cost-input-grid">
+      <fieldset>
+        <legend>Cleaned EDL</legend>
+        <label for="edlFile">Excel workbook</label>
+        <input id="edlFile" type="file" accept=".xlsx,.xls,.xlsm">
+        <label for="edlLink">Google Drive file link</label>
+        <div class="cost-inline"><input id="edlLink" type="url" placeholder="Paste a Sheets or Drive file link"><button type="button" id="loadEdl">Load</button></div>
+        <p id="edlLoaded" class="cost-file">Awaiting EDL</p>
+      </fieldset>
+      <fieldset>
+        <legend>Archive Tracker</legend>
+        <label for="tapeLink">Google Sheets link</label>
+        <div class="cost-inline"><input id="tapeLink" type="url" placeholder="Paste the show's Tracker link"><button type="button" id="loadTape">Connect</button></div>
+        <label for="tapeFile">Or upload Tracker Excel</label>
+        <input id="tapeFile" type="file" accept=".xlsx,.xls,.xlsm">
+        <p id="tapeLoaded" class="cost-file">Awaiting Tape Log</p>
+      </fieldset>
+    </div>
+    <div class="cost-actions">
+      <button type="button" id="loadGrid">Load live Vendor Grid</button>
+      <span id="gridLoaded">Awaiting Vendor Grid</span>
+    </div>
+    <p id="costStatus" role="status" aria-live="polite"></p>
+  </section>
+
+  <section class="card cost-card" id="review" hidden>
+    <div class="cost-section-heading"><h2>Vendor review</h2><output id="estimate"></output></div>
+    <p>Verify each vendor’s billing terms for this episode. The source grid’s notes are shown with its rates.</p>
+    <div id="vendorCards" class="cost-stack"></div>
+    <h3>Asset information</h3>
+    <p>Resolve missing ARC, source, clearance, media, and custom-cost details here.</p>
+    <label for="assetSearch">Find an asset by ARC, reel, or vendor</label>
+    <input id="assetSearch" type="search" placeholder="Search assets">
+    <label class="cost-check"><input id="showAssets" type="checkbox"> Include assets with complete information</label>
+    <div id="assetCards" class="cost-stack"></div>
+  </section>
+
+  <section class="card cost-card" id="spotCheck" hidden>
+    <div class="cost-section-heading"><h2>Final EDL spot check</h2><label for="sequenceFps">Sequence frame rate <select id="sequenceFps"><option value="">Auto</option><option>24</option><option>30</option><option>60</option></select></label></div>
+    <p>Review overlapping archival video in the sequence. Preserve both clips when the overlap is intentional.</p>
+    <div id="spotNotes" class="cost-stack"></div>
+    <details id="excludedDetails" hidden><summary>Excluded events</summary><div id="excludedEvents" class="cost-stack"></div></details>
+  </section>
+
+  <section class="card cost-card" id="reports" hidden>
+    <h2>Cost by Source</h2>
+    <div id="summaryPreview" class="cost-table"></div>
+    <details><summary>Preview Cost Tracker</summary><div id="trackerPreview" class="cost-table"></div></details>
+    <div class="cost-actions">
+      <label for="reportTitle">Report name</label><input id="reportTitle" value="Archival Cost Report">
+      <button type="button" id="exportReport">Create Google Sheet</button>
+      <a id="reportLink" hidden target="_blank" rel="noopener">Open report in Google Sheets ↗</a>
+    </div>
+    <p id="exportStatus" role="status" aria-live="polite"></p>
+  </section>
+</main>
+<script src="https://accounts.google.com/gsi/client" async></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="vendor-grid-config.js"></script>
+<script type="module" src="cost-legal.mjs"></script>
+</body>
+</html>

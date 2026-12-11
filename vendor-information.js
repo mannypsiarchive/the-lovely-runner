@@ -1,9 +1,9 @@
-const GOOGLE_CLIENT_ID = "154634144934-9hg9o4ra7uriu5hrivaaj73mduj7udf4.apps.googleusercontent.com";
+const GOOGLE_CLIENT_ID = window.tlrVendorGrid.clientId;
 const GOOGLE_API_KEY = "AIzaSyCh8ia27PwiWJkPCypoUyvj5TD8YJVjJSc";
 const SHEETS_DISCOVERY_DOC = "https://sheets.googleapis.com/$discovery/rest?version=v4";
 const SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets.readonly";
-const VENDOR_SPREADSHEET_ID = "1lL1WO9Py1V_lHa9SSy5gh9EanP6zOQuiu6RvWsVd5Mk";
-const VENDOR_TAB = "VENDOR - ALL INFORMATION";
+const VENDOR_SPREADSHEET_ID = window.tlrVendorGrid.spreadsheetId;
+const VENDOR_TAB = window.tlrVendorGrid.tab;
 
 const $ = (id) => document.getElementById(id);
 const state = { tokenClient: null, gapiReady: false, gisReady: false, rows: [], headers: [], vendorColumn: -1, autoAuthAttempted: false };
@@ -108,7 +108,12 @@ function showVendor(rowNumber) {
     ["Counsel", ["Counsel"]], ["Date Last Approved", ["Date Last Approved", "Date last approved"]], ["Vendor Notes", ["Vendor Notes"]]
   ];
   const detailFields = [
-    ["Legal Flag Information (Licensing Status)", ["Legal Flag Information (Licensing Status)", "Licensing Status", "Legal Flag Information"]], ["License Rights", ["License Rights"]], ["License Restrictions", ["License Restrictions"]], ["License Usage", ["License Usage"]], ["Standard Credit", ["Standard Credit"]], ["Rep Name", ["Rep Name"]], ["Rep Email", ["Rep Email"]], ["Contact Phone", ["Contact Phone"]], ["Footage Archival Rate", ["Footage Archival Rate"]], ["Still Archival Rate", ["Still Archival Rate"]]
+    ["Legal Flag Information (Licensing Status)", ["Legal Flag Information (Licensing Status)", "Licensing Status", "Legal Flag Information"]], ["License Rights", ["License Rights"]], ["License Restrictions", ["License Restrictions"]], ["License Usage", ["License Usage"]], ["Standard Credit", ["Standard Credit"]], ["Rep Name", ["Rep Name"]], ["Rep Email", ["Rep Email"]], ["Contact Phone", ["Contact Phone"]], ["Footage Archival Rate", ["Footage Archival Rate"]], ["Still Archival Rate", ["Still Archival Rate"]],
+    ["Footage Rate Type", ["Footage Rate Type", "Footage Fee Basis"]], ["Still Rate Type", ["Still Rate Type", "Still Fee Basis"]],
+    ["Vendor Flat Fee", ["Vendor Flat Fee", "Vendor-wide Flat Fee"]], ["Minimum Seconds", ["Minimum Seconds"]],
+    ["Minimum License Fee", ["Minimum License Fee"]], ["Mastering Fee", ["Mastering Fee"]],
+    ["Repeat Usage Billing", ["Repeat Usage Billing"]], ["Volume Discount %", ["Volume Discount %"]],
+    ["Rate Status", ["Rate Status"]], ["Vendor Rate Information", ["Vendor Rate Information", "Pricing Notes"]]
   ];
   $("vendorSearch").value = valueFor(["Vendor", "Vendor Name", "Source"]);
   renderResults($("vendorSearch").value, false);

@@ -1,0 +1,38 @@
+.cost-shell {max-width: 1260px;}
+.cost-shell [hidden] {display:none!important;}
+.cost-card {margin:20px 0; padding:clamp(18px,3vw,34px);}
+.cost-card h2,.cost-card h3 {margin:0 0 12px;}
+.cost-card h3 {margin-top:22px;}
+.cost-card p {margin:8px 0 14px; line-height:1.5;}
+.cost-card fieldset,.cost-item {border:1px solid #3f4a70; border-radius:12px; padding:14px; min-width:0;}
+.cost-card legend,.cost-card summary {font-weight:700;}
+.cost-card summary {cursor:pointer;}
+.cost-card label {display:block; font-size:.9rem;}
+.cost-card input:not([type=checkbox]),.cost-card select {
+  background:#0b1229; color:#f2f5ff; border:1px solid #51608b; padding:8px 10px; border-radius:7px;
+  min-width:0; max-width:100%; font:inherit;
+}
+.cost-card input[type=url],.cost-card input[type=search],.cost-fields input:not([type=checkbox]),.cost-fields select {width:100%;}
+.cost-card button {background:#5449bc; border:1px solid #a899ff; color:white; padding:8px 12px; border-radius:8px; font:inherit; cursor:pointer;}
+.cost-card button:disabled {opacity:.52; cursor:default;}
+.cost-card a {color:#c3baff;}
+.cost-card :focus-visible {outline:2px solid #c3baff; outline-offset:3px;}
+.cost-input-grid,.cost-fields {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,215px),1fr)); gap:12px;}
+.cost-input-grid input {margin:5px 0 12px;}
+.cost-inline,.cost-actions,.cost-section-heading {display:flex; align-items:center; gap:10px; flex-wrap:wrap;}
+.cost-inline {flex-wrap:nowrap;}
+.cost-section-heading {justify-content:space-between;}
+.cost-actions {margin-top:15px;}
+.cost-fields {margin:14px 0;}
+.cost-fields label span {display:block; margin-bottom:4px;}
+.cost-stack {display:grid; gap:8px; margin-top:12px;}
+.cost-card small,.cost-file {color:#bec7e5; overflow-wrap:anywhere;}
+.cost-card .cost-check {display:flex; align-items:center; gap:8px; margin:10px 0;}
+.cost-card .cost-warning {color:#ffd7a1;}
+.cost-table {overflow:auto; max-height:360px; margin:14px 0;}
+.cost-table table {border-collapse:collapse; width:100%; font-size:.9rem; text-align:left;}
+.cost-table th {position:sticky; top:0; background:#202952;}
+.cost-table th,.cost-table td {padding:7px 10px; border-bottom:1px solid #495475; white-space:nowrap;}
+.cost-table .clearance-row {color:#18223c;}
+.cost-card output {font-size:1.25rem; font-weight:700;}
+
