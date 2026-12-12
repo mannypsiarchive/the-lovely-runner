@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Cost Report and Legal Flag Generator · The Lovely Runner</title>
   <link rel="stylesheet" href="style.css">
-  <link rel="stylesheet" href="cost-legal.css?v=1.3">
+  <link rel="stylesheet" href="cost-legal.css">
 </head>
 <body>
 <main class="app-shell cost-shell">
@@ -13,110 +13,71 @@
   <header class="hero">
     <div>
       <div class="eyebrow">ARCHIVAL WORKFLOW SUITE</div>
-      <h1>Cost Report and Legal Flag Generator <span class="version-tag">1.3</span></h1>
-      <p>Estimate episode archival costs from your cleaned EDL and Archive Tracker.</p>
+      <h1>Cost Report and Legal Flag Generator <span class="version-tag">1.0</span></h1>
+      <p>Estimate episode archival costs from a cleaned EDL, Tape Log, and Vendor Grid.</p>
     </div>
   </header>
-  <nav aria-label="Cost tracking steps">
-    <ol class="cost-steps" id="costSteps">
-      <li>Cleaned EDL</li><li>Archive Tracker</li><li>Vendor Review</li>
-      <li>Unresolved Assets</li><li>Final EDL Spot Check</li><li>Cost Report</li>
-    </ol>
-  </nav>
-  <section class="card cost-card" data-step="0" aria-labelledby="edlHeading">
-    <h2 id="edlHeading" tabindex="-1">Step 1 · Cleaned EDL</h2>
-    <p>Upload the cleaned Excel workbook or paste its Google Drive link.</p>
+  <section class="card cost-card" aria-labelledby="inputsHeading">
+    <h2 id="inputsHeading">Episode inputs</h2>
     <div class="cost-input-grid">
       <fieldset>
-        <legend>Upload from your computer</legend>
+        <legend>Cleaned EDL</legend>
         <label for="edlFile">Excel workbook</label>
         <input id="edlFile" type="file" accept=".xlsx,.xls,.xlsm">
+        <label for="edlLink">Google Drive file link</label>
+        <div class="cost-inline"><input id="edlLink" type="url" placeholder="Paste a Sheets or Drive file link"><button type="button" id="loadEdl">Load</button></div>
+        <p id="edlLoaded" class="cost-file">Awaiting EDL</p>
       </fieldset>
       <fieldset>
-        <legend>Select from Google Drive</legend>
-        <label for="edlLink">Google Drive file link</label>
-        <div class="cost-inline"><input id="edlLink" type="url" placeholder="Paste a Sheets or Drive file link"><button type="button" id="loadEdl">Select File</button></div>
+        <legend>Archive Tracker</legend>
+        <label for="tapeLink">Google Sheets link</label>
+        <div class="cost-inline"><input id="tapeLink" type="url" placeholder="Paste the show's Tracker link"><button type="button" id="loadTape">Connect</button></div>
+        <label for="tapeFile">Or upload Tracker Excel</label>
+        <input id="tapeFile" type="file" accept=".xlsx,.xls,.xlsm">
+        <p id="tapeLoaded" class="cost-file">Awaiting Tape Log</p>
       </fieldset>
     </div>
-    <p id="edlLoaded" class="cost-file">Awaiting cleaned EDL</p>
-    <p id="edlStatus" role="status" aria-live="polite"></p>
-  </section>
-
-  <section class="card cost-card" data-step="1" aria-labelledby="trackerHeading" hidden>
-    <h2 id="trackerHeading" tabindex="-1">Step 2 · Archive Tracker</h2>
-    <p>Paste the show’s Archive Tracker Google Sheets link. We’ll use its Tape Log and Vendor Info and Rates tabs.</p>
-    <fieldset>
-      <legend>Connect to Google Sheets</legend>
-      <label for="tapeLink">Archive Tracker link</label>
-      <div class="cost-inline"><input id="tapeLink" type="url" placeholder="Paste the show's Tracker link"><button type="button" id="loadTape">Connect</button></div>
-    </fieldset>
-    <p id="tapeLoaded" class="cost-file">Awaiting Archive Tracker</p>
-    <p id="tapeStatus" role="status" aria-live="polite"></p>
-  </section>
-
-  <section class="card cost-card" data-step="2" aria-labelledby="vendorHeading" hidden>
-    <div class="cost-section-heading">
-      <h2 id="vendorHeading" tabindex="-1">Step 3 · Vendor Review</h2><output id="estimate"></output>
+    <div class="cost-actions">
+      <button type="button" id="loadGrid">Load live Vendor Grid</button>
+      <span id="gridLoaded">Awaiting Vendor Grid</span>
     </div>
-    <p>Check the Tracker rates for the media used in this episode. Changes here apply to this report.</p>
-    <div id="vendorCards" class="cost-stack"></div>
+    <p id="costStatus" role="status" aria-live="polite"></p>
   </section>
 
-  <section class="card cost-card" data-step="3" aria-labelledby="assetHeading" hidden>
-    <h2 id="assetHeading" tabindex="-1">Step 4 · Unresolved Assets</h2>
-    <p>Enter the ARC digits and vendor for an unresolved clip, or mark it as non-archival.</p>
-    <datalist id="vendorNames"></datalist>
+  <section class="card cost-card" id="review" hidden>
+    <div class="cost-section-heading"><h2>Vendor review</h2><output id="estimate"></output></div>
+    <p>Verify each vendor’s billing terms for this episode. The source grid’s notes are shown with its rates.</p>
+    <div id="vendorCards" class="cost-stack"></div>
+    <h3>Asset information</h3>
+    <p>Resolve missing ARC, source, clearance, media, and custom-cost details here.</p>
+    <label for="assetSearch">Find an asset by ARC, reel, or vendor</label>
+    <input id="assetSearch" type="search" placeholder="Search assets">
+    <label class="cost-check"><input id="showAssets" type="checkbox"> Include assets with complete information</label>
     <div id="assetCards" class="cost-stack"></div>
   </section>
 
-  <section class="card cost-card" data-step="4" aria-labelledby="spotHeading" hidden>
-    <div class="cost-section-heading">
-      <h2 id="spotHeading" tabindex="-1">Step 5 · Final EDL Spot Check</h2>
-      <label for="sequenceFps">Sequence frame rate
-        <select id="sequenceFps"><option value="">Auto</option><option>24</option><option>30</option><option>60</option></select>
-      </label>
-    </div>
-    <p>Review overlapping archival video one pair at a time. Keep both when the overlap is intentional.</p>
-    <div id="overlapReview" class="cost-stack"></div>
-    <details id="timingDetails" hidden><summary id="timingSummary">Timecode observations</summary><div id="timingNotes" class="cost-stack"></div></details>
+  <section class="card cost-card" id="spotCheck" hidden>
+    <div class="cost-section-heading"><h2>Final EDL spot check</h2><label for="sequenceFps">Sequence frame rate <select id="sequenceFps"><option value="">Auto</option><option>24</option><option>30</option><option>60</option></select></label></div>
+    <p>Review overlapping archival video in the sequence. Preserve both clips when the overlap is intentional.</p>
+    <div id="spotNotes" class="cost-stack"></div>
     <details id="excludedDetails" hidden><summary>Excluded events</summary><div id="excludedEvents" class="cost-stack"></div></details>
   </section>
 
-  <section class="card cost-card" data-step="5" aria-labelledby="reportHeading" hidden>
-    <h2 id="reportHeading" tabindex="-1">Step 6 · Cost Report</h2>
-    <p id="reportReview"></p>
-    <div id="reportContents" hidden>
-      <h3>Cost by Source</h3>
-      <div id="summaryPreview" class="cost-table"></div>
-      <details><summary>Preview Cost Tracker</summary><div id="trackerPreview" class="cost-table"></div></details>
-      <details id="vendorReportPreview" hidden>
-        <summary>Preview Vendor Report</summary>
-        <p>Per-second usage grouped by vendor. Minimums and mastering fees appear in Cost by Source.</p>
-        <div id="vendorPreview" class="cost-table"></div>
-      </details>
-    </div>
+  <section class="card cost-card" id="reports" hidden>
+    <h2>Cost by Source</h2>
+    <div id="summaryPreview" class="cost-table"></div>
+    <details><summary>Preview Cost Tracker</summary><div id="trackerPreview" class="cost-table"></div></details>
     <div class="cost-actions">
-      <button type="button" id="exportReport" aria-describedby="exportBlockers exportStatus">Add Cost Tabs to EDL</button>
-      <a id="reportLink" hidden target="_blank" rel="noopener">Open Cost by Source ↗</a>
+      <label for="reportTitle">Report name</label><input id="reportTitle" value="Archival Cost Report">
+      <button type="button" id="exportReport">Create Google Sheet</button>
+      <a id="reportLink" hidden target="_blank" rel="noopener">Open report in Google Sheets ↗</a>
     </div>
-    <div id="exportBlockers"></div>
     <p id="exportStatus" role="status" aria-live="polite"></p>
   </section>
-
-  <div class="cost-wizard-footer">
-    <p id="stepStatus" role="status" aria-live="polite"></p>
-    <div class="cost-actions">
-      <button type="button" id="backStep">Back</button>
-      <div class="cost-step-forward">
-        <button type="button" id="skipStep">Skip</button>
-        <button type="button" id="nextStep">Next</button>
-      </div>
-    </div>
-  </div>
 </main>
 <script src="https://accounts.google.com/gsi/client" async></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script src="vendor-grid-config.js"></script>
-<script type="module" src="cost-legal.mjs?v=1.3"></script>
+<script type="module" src="cost-legal.mjs"></script>
 </body>
 </html>

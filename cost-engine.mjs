@@ -53,13 +53,13 @@ export function readEdl(values) {
   }, ["reel", "track", "srcIn", "srcOut", "dstIn", "dstOut"], "The cleaned EDL");
   const events = rows.filter(row => row.reel && (row.event || row.track || row.dstIn)).map(row => {
     const arc = arcOf(row.arcColumn) || arcOf(row.reel);
-    const category = key(row.category || (/^(production shot footage|effect|graphics|ai generated material|texted element|other)$/i.test(row.vendor) ? row.vendor : ""));
+    const category = key(row.category || (/^(production shot footage|effect|graphics|ai generated material|texted element)$/i.test(row.vendor) ? row.vendor : ""));
     row.category ||= category ? row.vendor : "";
     return {
       ...row, arc, id: row.sheetRow,
       assetId: arc || key(row.reel),
       archival: Boolean(arc) || /archiv|fair use|public domain|materials release|third.party/.test(category)
-        || !category
+        || !category || category === "other"
     };
   });
   if (!events.length) throw Error("The cleaned EDL has headers but no events.");
@@ -101,61 +101,49 @@ export function rateType(value) {
   })[headerKey(value)] || "";
 }
 
-const vendorAliases = {
-  name: ["Vendor Name", "Vendor", "Vendor/Source", "Source"],
-  code: ["Vendor Code", "Code"],
-  notes: ["Vendor Rate Information", "Pricing Notes", "Rate Notes"],
-  footageType: ["Footage Rate Type", "Footage Fee Basis"],
-  footageRate: ["Footage Archival Rate", "Footage Rate", "Footage Fee"],
-  stillType: ["Still Rate Type", "Still Fee Basis"],
-  stillRate: ["Still Archival Rate", "Still Rate", "Still Fee"],
-  minimum: ["Footage Order Minimum Seconds", "Footage Order Minimum", "Minimum Seconds", "Minimum Amount"],
-  minimumCost: ["Footage Order Minimum Dollars", "Minimum License Fee", "Minimum Cost", "Minimum Dollars", "Vendor Minimum Dollars"],
-  mastering: ["Mastering Fee", "Flat Mastering Fee"],
-  repeat: ["Repeat Usage Billing", "Repeat Billing"]
-};
-
 export function readVendors(values) {
-  return records(values, vendorAliases, ["name"], "Vendor Info and Rates").filter(row => row.name).map(row => {
+  const rows = records(values, {
+    name: ["Vendor Name", "Vendor", "Vendor/Source", "Source"],
+    code: ["Vendor Code", "Code"],
+    footageType: ["Footage Rate Type", "Footage Fee Basis", "Footage Archival Rate Type"],
+    footageRate: ["Footage Archival Rate", "Footage Rate", "Footage Fee"],
+    stillType: ["Still Rate Type", "Still Fee Basis", "Still Archival Rate Type"],
+    stillRate: ["Still Archival Rate", "Still Rate", "Still Fee"],
+    flat: ["Vendor Flat Fee", "Vendor-wide Flat Fee", "Flat Fee"],
+    minimum: ["Minimum Seconds", "Licensing Minimum Seconds", "Minimum Amount"],
+    minimumCost: ["Minimum License Fee", "Minimum Cost", "Minimum Dollars"],
+    mastering: ["Mastering Fee", "Flat Mastering Fee"],
+    repeat: ["Repeat Usage Billing", "Repeat Billing"],
+    discount: ["Volume Discount %", "Discount Percent", "Volume Discount Percent"],
+    status: ["Rate Status", "Pricing Status"],
+    notes: ["Vendor Rate Information", "Pricing Notes", "Rate Notes"]
+  }, ["name"], "The Vendor Grid");
+  return rows.filter(row => row.name).map(row => {
+    const footageRate = number(row.footageRate);
+    const stillRate = number(row.stillRate);
+    const flat = number(row.flat);
+    const footageType = rateType(row.footageType);
+    const stillType = rateType(row.stillType);
     const free = /^(gratis|no cost|free)$/i.test(row.notes);
+    const legacyFlat = [...new Set([
+      footageType === "Flat Fee" ? footageRate : null,
+      stillType === "Flat Fee" ? stillRate : null
+    ].filter(value => value !== null))];
     return {
-      ...row,
-      footageType: rateType(row.footageType) || (free ? "No Cost" : ""),
-      stillType: rateType(row.stillType) || (free ? "No Cost" : ""),
-      footageRate: number(row.footageRate), stillRate: number(row.stillRate),
+      ...row, footageRate, stillRate,
+      footageType: footageType || (free ? "No Cost" : ""),
+      stillType: stillType || (free ? "No Cost" : ""),
+      flat: flat ?? (legacyFlat.length === 1 ? legacyFlat[0] : null),
+      mode: flat !== null || legacyFlat.length || [footageType, stillType].includes("Flat Fee") ? "Flat Fee" :
+        free || (footageType === "No Cost" && stillType === "No Cost") ? "No Cost" :
+          footageType || stillType ? "By media" : null,
       minimum: number(row.minimum.replace(/\s+seconds?$/i, "")),
       minimumCost: number(row.minimumCost), mastering: number(row.mastering),
-      repeat: /^(yes|every|count every usage|true)$/i.test(row.repeat)
+      repeat: row.repeat ? /^(yes|every|count every usage|true)$/i.test(row.repeat) : null,
+      discount: number(row.discount.replace(/%$/, "")),
+      status: ({confirmed:"Confirmed", estimated:"Estimated", unconfirmed:"Unconfirmed"})[key(row.status)] || ""
     };
   });
-}
-
-export function readTrackerVendors(values) {
-  const header = values.findIndex(row => vendorAliases.name.some(alias => headerKey(row[0]) === headerKey(alias)));
-  if (header < 0) throw Error("Vendor Info and Rates needs a Vendor header in column A.");
-  const columns = [0, 1, 13, 14, 15, 16, 17];
-  const labels = ["name", "code", "notes", "footageType", "footageRate", "stillType", "stillRate"].map(name => vendorAliases[name][0]);
-  for (const name of ["minimum", "minimumCost", "mastering", "repeat"]) {
-    const captions = vendorAliases[name].map(headerKey);
-    const index = values[header].findIndex((cell, i) => !columns.includes(i) &&
-      captions.includes(headerKey(clean(cell).replaceAll("$", " dollars "))));
-    if (index < 0) continue;
-    columns.push(index);
-    labels.push(vendorAliases[name][0]);
-  }
-  return readVendors([labels, ...values.slice(header + 1).map(row => columns.map(i => row[i]))]);
-}
-
-export function mediaPricing(vendor, media) {
-  const still = media === "Still";
-  const type = vendor[still ? "stillType" : "footageType"] || "";
-  const rate = number(vendor[still ? "stillRate" : "footageRate"]);
-  const footageRate = number(vendor.footageRate);
-  if (still && vendor.footageType === "Flat Fee" && footageRate !== null &&
-      ((!type && (rate === null || rate === 0)) || (type === "Flat Fee" && rate === null))) {
-    return {type:"Flat Fee", rate:footageRate, inherited:true};
-  }
-  return {type, rate:type === "No Cost" ? 0 : rate};
 }
 
 const tcPattern = /^(\d{2}):([0-5]\d):([0-5]\d)([:;])(\d{2})$/;
@@ -187,34 +175,6 @@ function tapeValue(rows, prop, normalize = key) {
   return values.size > 1 ? "" : values.values().next().value ?? "";
 }
 
-const hasTapeDetails = row => row.vendor || row.original || row.media || row.classification;
-
-export function resolveArc(input, current, tape, vendor) {
-  const value = clean(input).toUpperCase();
-  if (/^[A-Z0-9]+ARC\d+$/.test(value)) return value;
-  const digits = value.match(/^(?:ARC)?(\d+)$/)?.[1];
-  if (!digits) return "";
-  const suffix = "ARC" + digits.padStart(4, "0");
-  const prefix = current.match(/^(.*?)ARC\d+$/)?.[1] || "";
-  const sameShow = prefix + suffix;
-  if (prefix && tape.get(sameShow)?.some(hasTapeDetails)) return sameShow;
-  const candidates = [...tape].filter(([arc, rows]) => arc.endsWith(suffix) && rows.some(hasTapeDetails));
-  const vendorMatches = candidates.filter(([, rows]) => rows.some(row => key(row.vendor) === key(vendor) || key(row.code) === key(vendor)));
-  if (vendorMatches.length === 1) return vendorMatches[0][0];
-  if (!prefix && candidates.length === 1) return candidates[0][0];
-  return sameShow;
-}
-
-function fromReel(reel, arc) {
-  if (!arc) return {};
-  const [, ...parts] = reel.split("_");
-  if (key(parts[0]) === "hires") parts.shift();
-  parts.shift();
-  const classification = clearance(parts[0]);
-  if (classification) parts.shift();
-  return {media:({s:"Still", f:"Footage"})[key(parts[0])] || "", classification};
-}
-
 export function prepare(events, tape, grid, corrections) {
   const vendors = groups(grid, row => key(row.name));
   const codes = groups(grid.filter(row => row.code), row => key(row.code));
@@ -222,18 +182,16 @@ export function prepare(events, tape, grid, corrections) {
   for (const [assetId, uses] of groups(events.filter(row => row.archival), row => row.assetId)) {
     const correction = corrections.get(assetId) || {};
     const arc = correction.arc ?? uses[0].arc;
-    const matches = (tape.get(arc) || []).filter(hasTapeDetails);
-    const reel = fromReel(uses[0].reel, uses[0].arc);
-    const tapeCode = tapeValue(matches, "code");
+    const matches = tape.get(arc) || [];
     const source = correction.vendor ?? (tapeValue(matches, "vendor") ||
-      (tapeCode && codes.get(key(tapeCode))?.[0]?.name) || uses[0].vendor || "");
+      (tapeValue(matches, "code") && codes.get(key(tapeValue(matches, "code")))?.[0]?.name) || uses[0].vendor || "");
     const candidates = vendors.get(key(source)) || codes.get(key(source)) || [];
     const vendor = candidates[0]?.name || source;
     assets.set(assetId, {
       assetId, arc, vendor, vendorId: key(vendor), grid: candidates[0],
-      media: correction.media ?? (tapeValue(matches, "media") || reel.media || ""),
+      media: correction.media ?? tapeValue(matches, "media"),
       classification: correction.classification ?? (tapeValue(matches, "classification") ||
-        clearance(uses[0].category) || reel.classification || ""),
+        clearance(uses[0].category)),
       original: correction.original ?? tapeValue(matches, "original", filenameKey),
       custom: correction.custom ?? tapeValue(matches, "custom", value => value),
       customConflict: correction.custom === undefined && new Set(matches.map(row => row.custom).filter(value => value !== null)).size > 1,
@@ -309,7 +267,7 @@ export function calculate(events, assets, settings, excluded, sequenceOverride, 
   const activeAssets = new Set(archivalRows.map(row => row.asset));
   for (const asset of activeAssets) {
     if (!asset.arc && !asset.manual) assetIssues(asset, "Identify this archival entry or confirm it is non-archival.");
-    else if (!asset.matched && !asset.manual) assetIssues(asset, "ARC missing from the Tape Log.");
+    else if (!asset.matched && !asset.manual) assetIssues(asset, "ARC is missing from the Tape Log. Correct the ARC or confirm manual logging.");
     if (!asset.vendorId) assetIssues(asset, "Choose a vendor.");
     if (!asset.classification) assetIssues(asset, "Choose a clearance classification.");
     if (!asset.media) assetIssues(asset, "Choose still or footage.");
@@ -329,28 +287,31 @@ export function calculate(events, assets, settings, excluded, sequenceOverride, 
 
   const sources = [];
   for (const [vendorId, uses] of groups(archivalRows.filter(row => row.asset.vendorId), row => row.asset.vendorId)) {
-    const vendor = settings.get(vendorId) || uses.find(row => row.asset.grid)?.asset.grid;
+    const vendor = settings.get(vendorId);
     const name = uses[0].asset.vendor;
     if (!vendor) {
       vendorIssues(name, "Set this vendor's pricing in Vendor Review.");
       continue;
     }
-    const chargedFlatFees = new Set();
+    const hasGridEntry = uses.some(row => row.asset.grid);
+    if (!hasGridEntry && !vendor.manual)
+      vendorIssues(name, "Confirm an episode-only vendor because this vendor is absent from the Vendor Grid.");
+    if (!["Confirmed", "Estimated"].includes(vendor.status))
+      vendorIssues(name, "Mark the rates Confirmed or Estimated.");
     for (const row of uses) {
+      const still = row.asset.media === "Still";
+      row.basis = vendor.mode === "By media" ? vendor[still ? "stillType" : "footageType"] : vendor.mode;
+      row.rate = number(vendor[still ? "stillRate" : "footageRate"]);
       if (!validDestination(row)) notes.push({row, reason: "Invalid destination timecode or empty destination range."});
-      if (!row.asset.media) continue;
-      const media = row.asset.media === "Still" ? "stills" : "footage";
-      const {type, rate} = mediaPricing(vendor, row.asset.media);
-      row.basis = type;
-      row.rate = rate;
-      if (!type || !RATE_TYPES.includes(type)) vendorIssues(name, "Choose the billing type for " + media + ".");
-      if (["Per Asset", "Per Second", "Flat Fee"].includes(type) && rate === null)
-        vendorIssues(name, "Enter the rate for " + media + ".");
-      if (type === "Flat Fee" && rate !== null && !chargedFlatFees.has(rate)) {
-        row.cost = rate;
-        row.billableUnits = 1;
-        chargedFlatFees.add(rate);
-      }
+      if (!row.basis || !RATE_TYPES.includes(row.basis)) vendorIssues(name, "Choose the billing method for " + (still ? "stills." : "footage."));
+      if (["Per Asset", "Per Second"].includes(row.basis) && row.rate === null)
+        vendorIssues(name, "Enter the rate for " + (still ? "stills." : "footage."));
+    }
+
+    if (vendor.mode === "Flat Fee") {
+      const fee = number(vendor.flat);
+      if (fee === null) vendorIssues(name, "Enter the vendor-wide flat fee.");
+      else uses[0].cost = fee;
     }
 
     const byAsset = uses.filter(row => ["Per Asset", "Custom Cost"].includes(row.basis));
@@ -369,8 +330,6 @@ export function calculate(events, assets, settings, excluded, sequenceOverride, 
         group.forEach(row => assetIssues(row.asset, manualCosts.length || row.asset.customConflict ? "This original file has conflicting custom costs." : "Enter the custom cost for this asset."));
       } else {
         group[0].cost = group[0].basis === "Custom Cost" ? manualCosts[0] : rates[0] ?? 0;
-        if (group[0].basis === "Custom Cost") group[0].rate = manualCosts[0];
-        if (group[0].rate !== null) group[0].billableUnits = 1;
       }
     }
 
@@ -404,18 +363,23 @@ export function calculate(events, assets, settings, excluded, sequenceOverride, 
 
     const total = uses.reduce((sum, row) => sum + row.cost, 0);
     const seconds = timed.reduce((sum, row) => sum + row.seconds, 0);
-    const footage = timed.filter(row => row.asset.media === "Footage");
-    const footageSeconds = footage.reduce((sum, row) => sum + row.seconds, 0);
-    const footageLicensing = footage.reduce((sum, row) => sum + row.cost, 0);
+    const timeLicensing = timed.reduce((sum, row) => sum + row.cost, 0);
     const minimumSeconds = number(vendor.minimum) ?? 0;
-    const minimumCost = number(vendor.minimumCost) ?? 0;
-    const timeAdjustment = (minimumSeconds - footageSeconds) * (footage[0]?.rate ?? 0);
-    const minimum = footage.length ? Math.max(timeAdjustment, minimumCost - footageLicensing, 0) : 0;
+    const perSecondRates = [...new Set(timed.map(row => row.rate))];
+    let timeAdjustment = 0;
+    if (timed.length && minimumSeconds > seconds) {
+      if (perSecondRates.length !== 1) vendorIssues(name, "A minimum in seconds needs one per-second rate. Use a dollar minimum if still and footage rates differ.");
+      else timeAdjustment = (minimumSeconds - seconds) * (perSecondRates[0] ?? 0);
+    }
+    const minimum = timed.length ? Math.max(timeAdjustment, (number(vendor.minimumCost) ?? 0) - timeLicensing, 0) : 0;
     const mastering = number(vendor.mastering) ?? 0;
+    const percent = number(vendor.discount) ?? 0;
+    if (percent > 100) vendorIssues(name, "Enter a discount between 0 and 100 percent.");
+    const discount = (total + minimum) * Math.min(percent, 100) / 100;
     const distinctAssets = new Set(uses.map(row => row.basis !== "Per Second" && row.asset.original ?
       "file:" + filenameKey(row.asset.original) : "arc:" + (row.asset.arc || row.assetId)));
     sources.push({name, count:uses.length, assets:distinctAssets.size, seconds, licensing:total, minimum, mastering,
-      total:total + minimum + mastering, notes:vendor.notes || ""});
+      discount, total:total + minimum + mastering - discount, status:vendor.status, notes:vendor.notes || ""});
   }
   const uniqueMissing = [...new Map(missing.map(item =>
     [JSON.stringify([item.asset, item.vendor, item.row?.id, item.reason]), item])).values()];

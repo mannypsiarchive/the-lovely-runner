@@ -36,30 +36,3 @@
 .cost-table .clearance-row {color:#18223c;}
 .cost-card output {font-size:1.25rem; font-weight:700;}
 
-
-.cost-steps {display:flex; gap:8px; list-style:none; flex-wrap:wrap; margin:22px 0 0; padding:0;}
-.cost-steps li {padding:6px 10px; border-radius:8px; font-size:.85rem; color:#bcc6e4;}
-.cost-steps [aria-current=step] {background:#342c71; color:#fff; font-weight:700;}
-.cost-wizard-footer {margin:14px 0 32px;}
-.cost-wizard-footer .cost-actions {justify-content:space-between;}
-.cost-wizard-footer button {padding:9px 16px; border-radius:8px; border:1px solid #a899ff; background:#27214f; color:#fff; font:inherit; cursor:pointer;}
-.cost-wizard-footer #nextStep {background:#5449bc;}
-.cost-wizard-footer button:disabled {opacity:.52; cursor:default;}
-.cost-step-forward {display:flex; gap:10px; margin-left:auto;}
-.cost-review-pager {justify-content:space-between;}
-.cost-card .cost-item-title {margin:0 0 10px; color:#eef2ff;}
-.cost-card .cost-clip-details {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr)); gap:12px;}
-.cost-card .cost-clip-details p {margin:4px 0; overflow-wrap:anywhere;}
-.cost-card .cost-skip-note {margin-top:10px;}
-.cost-card textarea {width:100%; min-height:62px; color:#f2f5ff; background:#0b1229; border:1px solid #51608b; border-radius:7px; padding:8px 10px; resize:vertical; font:inherit;}
-
-
-.cost-card .cost-applied {margin:6px 0 0; color:#a6ebc5;}
-.cost-card .cost-applied:empty {margin:0;}
-.cost-export-review {display:grid; gap:8px; margin-top:12px;}
-.cost-export-review details {padding:9px 12px;}
-.cost-export-review summary {color:#ffd7a1;}
-.cost-export-review ul {margin:8px 0 10px; padding-left:22px;}
-
-.cost-table .cost-vendor-section td {background:#e7eaf7; color:#17213d; font-weight:700;}
-#summaryPreview td:last-child {white-space:normal; min-width:230px; max-width:350px;}
