@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { CLASSES, COLORS, arcOf, calculate, fpsFrom, frames, key, prepare, readEdl, readTape, readVendors } from "./cost-engine.mjs";
+import { CLASSES, COLORS, arcOf, calculate, fpsFrom, frames, key, prepare, readEdl, readTape, readVendors, readTrackerVendors, resolveArc } from "./cost-engine.mjs";
 import { reportTabs, sheetRequests } from "./cost-sheet.mjs";
 
 const EDL = ["Num","Reel","Type","Tracks","Src In","Src Out","Dst In","Dst Out","Src Dur"];
@@ -69,7 +69,7 @@ test("episode charges deduplicate custom and per-asset costs, apply a single fla
   const grid = [
     ["Stock","Per Asset",56,null,null,null,null,null,"Confirmed"],
     ["Access","Custom Cost",null,null,null,null,null,null,"Estimated"],
-    ["Flat",null,null,null,null,2500,null,60,"Confirmed"],
+    ["Flat","Flat Fee",2500,"Flat Fee",2500,null,null,60,"Confirmed"],
     ["Complimentary","No Cost",null,"No Cost",null,null,null,null,"Confirmed"]
   ];
   const {run,corrections,excluded}=setup(edl,tape,grid);
@@ -81,7 +81,7 @@ test("episode charges deduplicate custom and per-asset costs, apply a single fla
   const tabs=reportTabs(report);
   assert.deepEqual(tabs[0].colors.slice(1,7),[COLORS[0],COLORS[0],COLORS[2],COLORS[2],COLORS[1],COLORS[1]]);
   const requests=sheetRequests(tabs);
-  assert.equal(requests[0].updateCells.rows[3].values[17].userEnteredValue.numberValue,75);
+  assert.equal(requests[0].updateCells.rows[3].values[14].userEnteredValue.numberValue,75);
   assert.ok(requests[0].updateCells.rows[3].values.every(cell=>cell.userEnteredFormat.backgroundColor));
   corrections.set("ARC4",{custom:90});
   assert.ok(run().missing.some(issue=>/conflicting custom costs/.test(issue.reason)));
@@ -168,3 +168,90 @@ if (process.env.TLR_ABC_EDL) test("independent frame enumeration of the ABC sour
     repeatSeconds:repeat.sources[0].seconds, repeatCost:repeat.total});
 });
 
+
+test("Tracker pricing comes from columns A and N:R, with optional footage minimum fields", () => {
+  const header = Array(23).fill("");
+  header[0] = "Vendor Name";
+  header[1] = "Vendor Code";
+  header[3] = "Footage Rate Type";
+  header[4] = "Footage Archival Rate";
+  header[18] = "Footage Order Minimum (seconds)";
+  header[19] = "Footage Order Minimum ($)";
+  header[20] = "Mastering Fee";
+  const row = Array(23).fill("");
+  [row[0], row[1], row[3], row[4]] = ["Stock", "STK", "No Cost", 999];
+  [row[13], row[14], row[15], row[16], row[17]] = ["Episode pricing note", "Per Asset", 56, "Flat Fee", 250];
+  [row[18], row[19], row[20]] = [30, "$1,500", 75];
+  const [vendor] = readTrackerVendors([[],header,row]);
+  assert.deepEqual([vendor.name,vendor.code,vendor.notes,vendor.footageType,vendor.footageRate,
+    vendor.stillType,vendor.stillRate,vendor.minimum,vendor.minimumCost,vendor.mastering],
+  ["Stock","STK","Episode pricing note","Per Asset",56,"Flat Fee",250,30,1500,75]);
+});
+
+test("flat fees combine by distinct amount and the footage flat rate covers a still with no separate terms", () => {
+  const tape = [asset("ARC1","Stock","one"),asset("ARC2","Stock","two","S"),asset("ARC3","Stock","three","S")];
+  const footage = event(1,"ARC1",0,12,0,12);
+  const still = event(2,"ARC2",0,12,12,24);
+  const another = event(3,"ARC3",0,12,24,36);
+  const grid = [["Stock","Flat Fee",250,"Flat Fee",250]];
+  const {run,settings} = setup([footage,still,another],tape,grid);
+  assert.deepEqual(run().rows.map(row=>row.cost),[250,0,0]);
+  settings.set("stock",{...settings.get("stock"),stillRate:400});
+  assert.deepEqual(run().rows.map(row=>row.cost),[250,400,0]);
+  settings.set("stock",{...settings.get("stock"),stillType:"",stillRate:null});
+  assert.equal(run().total,250);
+  const onlyStills = setup([still,another],tape,[["Stock","Flat Fee",250,"N/A",0]]);
+  assert.equal(onlyStills.run().missing.length,0);
+  assert.deepEqual(onlyStills.run().rows.map(row=>row.cost),[250,0]);
+  onlyStills.settings.set("stock",{...onlyStills.settings.get("stock"),stillType:"No Cost",stillRate:0});
+  assert.equal(onlyStills.run().total,0);
+  onlyStills.settings.set("stock",{...onlyStills.settings.get("stock"),stillType:"Per Asset",stillRate:75});
+  assert.equal(onlyStills.run().total,150);
+});
+
+test("a footage order minimum applies only to per-second footage even when stills also bill by time", () => {
+  const tape = [asset("ARC1","Stock","one"),asset("ARC2","Stock","two","S")];
+  const footage = event(1,"ARC1",0,24,0,24);
+  const still = event(2,"ARC2",0,48,24,72);
+  const rates = [["Stock","Per Second",100,"Per Second",20,null,3,20]];
+  const mixed = setup([footage,still],tape,rates);
+  mixed.settings.set("stock",{...mixed.settings.get("stock"),minimumCost:350});
+  assert.equal(mixed.run().sources[0].minimum,250);
+  assert.equal(mixed.run().total,410);
+  const onlyStills = setup([still],tape,rates);
+  onlyStills.settings.set("stock",{...onlyStills.settings.get("stock"),minimumCost:350});
+  assert.equal(onlyStills.run().sources[0].minimum,0);
+  assert.equal(onlyStills.run().total,60);
+});
+
+test("four ARC digits resolve the current show or a unique vendor match", () => {
+  const log = readTape([TAPE,asset("ABCDARC3443","Alpha","a","S"),asset("EFGHARC3443","Beta","b")]);
+  assert.equal(resolveArc("3443","ABCDARC9999",log,"Alpha"),"ABCDARC3443");
+  assert.equal(resolveArc("3443","ARC9999",log,"Beta"),"EFGHARC3443");
+  assert.equal(resolveArc("3443","ABCDARC9999",new Map(),"New"),"ABCDARC3443");
+  assert.equal(resolveArc("An ARC","ABCDARC9999",log,"Alpha"),"");
+});
+
+test("report headers match the edit order, and graphics and AI are yellow while production is white", () => {
+  const visual = event(1,"ARC1",0,12,0,12,"A2");
+  const graphics = [2,"Graphics_01","Graphics","V2",time(0),time(12),time(12),time(24)];
+  const ai = [3,"AI_01","AI Generated Material","V",time(0),time(12),time(24),time(36)];
+  const production = [4,"P001","Production Shot Footage","V1",time(0),time(12),time(36),time(48)];
+  const other = [5,"OTHER","Other","V",time(0),time(12),time(48),time(60)];
+  const {run}=setup([visual,graphics,ai,production,other],[asset("ARC1","Stock","one","S","PD")],
+    [["Stock","","","No Cost",0]]);
+  const [tracker] = reportTabs(run());
+  assert.deepEqual(tracker.values[0],["Num","File Name","Source","Media","Track","Src In","Src Out","Prog In","Prog Out",
+    "Src Duration","Source File Name","Billing Method","Billable Duration","Rate","Cost"]);
+  assert.deepEqual(tracker.values[1].slice(2,5),["Stock","S","A"]);
+  assert.deepEqual(tracker.colors,[null,COLORS[1],"#fff2cc","#fff2cc","#ffffff","#ffffff"]);
+  assert.equal(run().missing.length,0);
+  assert.equal(sheetRequests([tracker])[0].updateCells.rows[4].values[0].userEnteredFormat.backgroundColor.red,1);
+});
+
+
+test("a vendor's custom rate never fills a missing individual Tape Log cost", () => {
+  const {run} = setup([event(1,"ARC1",0,12,0,12)],
+    [asset("ARC1","Stock","one")],[["Stock","Custom Cost",250]]);
+  assert.match(run().missing[0].reason,/custom cost/);
+});
