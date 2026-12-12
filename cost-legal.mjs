@@ -1,8 +1,8 @@
 import {
   RATE_TYPES, CLASSES, clean, key, number, readEdl, readTape, readTrackerVendors,
   prepare, calculate, mediaPricing, resolveArc
-} from "./cost-engine.mjs?v=1.1";
-import { reportTabs, sheetRequests } from "./cost-sheet.mjs?v=1.1";
+} from "./cost-engine.mjs?v=1.2";
+import { reportTabs, planCostTabs } from "./cost-sheet.mjs?v=1.2";
 
 const $ = id => document.getElementById(id);
 const esc = input => String(input ?? "").replace(/[&<>"']/g, c => ({
@@ -12,7 +12,7 @@ const money = new Intl.NumberFormat("en-US", {style:"currency", currency:"USD"})
 const state = {
   step:0, events:null, tape:null, grid:[], settings:new Map(), corrections:new Map(),
   adjustments:new Map(), excluded:new Set(), overlapDecisions:new Map(), assetId:"",
-  overlapId:"", generation:0, tokens:new Map()
+  overlapId:"", tokens:new Map(), appliedVendors:new Set()
 };
 const config = window.tlrVendorGrid;
 const sheets = "https://sheets.googleapis.com/v4/spreadsheets";
@@ -20,7 +20,8 @@ const drive = "https://www.googleapis.com/drive/v3/files";
 const scopes = {
   read:"https://www.googleapis.com/auth/spreadsheets.readonly",
   write:"https://www.googleapis.com/auth/spreadsheets",
-  drive:"https://www.googleapis.com/auth/drive.readonly"
+  drive:"https://www.googleapis.com/auth/drive.readonly",
+  create:"https://www.googleapis.com/auth/drive.file"
 };
 const panels = [...document.querySelectorAll("[data-step]")];
 const trackerTab = "Vendor Info and Rates";
@@ -30,8 +31,9 @@ const currency = 'type="number" min="0" step="any" inputmode="decimal"';
 
 
 function authorize(scope) {
-  const existing = [state.tokens.get(scope), scope === scopes.read && state.tokens.get(scopes.write)]
-    .find(token => token?.expires > Date.now());
+  const required = scope.split(" ");
+  const existing = [...state.tokens.values()].find(token => token.expires > Date.now() &&
+    required.every(item => token.scopes.has(item) || (item === scopes.read && token.scopes.has(scopes.write))));
   if (existing) return Promise.resolve(existing);
   if (!window.google?.accounts?.oauth2) throw Error("Google sign-in has not loaded. Retry when it is available.");
   return new Promise((resolve, reject) => {
@@ -41,7 +43,8 @@ function authorize(scope) {
       callback(response) {
         if (response.error) return reject(Error(response.error_description || response.error));
         if (!google.accounts.oauth2.hasGrantedAllScopes(response, scope)) return reject(Error("The requested Google permission is required."));
-        const token = {value:response.access_token, expires:Date.now() + (Number(response.expires_in || 3600) - 60) * 1000};
+        const token = {value:response.access_token, scopes:new Set(required),
+          expires:Date.now() + (Number(response.expires_in || 3600) - 60) * 1000};
         state.tokens.set(scope, token);
         resolve(token);
       }
@@ -50,20 +53,24 @@ function authorize(scope) {
   });
 }
 
-async function googleFetch(url, token, json, extraHeaders = {}) {
-  const options = {headers:{Authorization:"Bearer " + token.value, ...extraHeaders}};
+async function googleRequest(url, token, options, accepted = []) {
+  const response = await fetch(url,{...options, headers:{Authorization:"Bearer " + token.value,...options.headers}});
+  if (response.status === 401) token.expires = 0;
+  if (!response.ok && !accepted.includes(response.status)) {
+    const failure = await response.json().catch(() => null);
+    throw Error(failure?.error?.message || "Google returned HTTP " + response.status);
+  }
+  return response;
+}
+
+function googleFetch(url, token, json, extraHeaders = {}) {
+  const options = {headers:{...extraHeaders}};
   if (json) {
     options.method = "POST";
     options.headers["Content-Type"] = "application/json";
     options.body = JSON.stringify(json);
   }
-  const response = await fetch(url, options);
-  if (response.status === 401) token.expires = 0;
-  if (!response.ok) {
-    const failure = await response.json().catch(() => null);
-    throw Error(failure?.error?.message || "Google returned HTTP " + response.status);
-  }
-  return response;
+  return googleRequest(url,token,options);
 }
 
 function googleFile(value) {
@@ -89,6 +96,7 @@ async function sheetsWorkbook(id, token) {
   const meta = await (await googleFetch(url + "?fields=properties(title),sheets(properties(title))", token)).json();
   return {
     name:meta.properties.title,
+    id,
     tabs:meta.sheets.map(sheet => sheet.properties.title),
     read:name => sheetValues(id, name, token)
   };
@@ -110,7 +118,11 @@ async function driveWorkbook(file, token) {
   }
   if (!/\.(xlsx|xlsm|xls)$/i.test(item.name)) throw Error("Choose a cleaned Excel workbook or native Google Sheet.");
   const data = await googleFetch(url + "?alt=media&supportsAllDrives=true", token, null, headers);
-  return {...workbook(await data.arrayBuffer()), name:item.name};
+  return excelWorkbook(await data.blob(),item.name);
+}
+
+async function excelWorkbook(blob,name) {
+  return {...workbook(await blob.arrayBuffer()), blob, name};
 }
 
 function findTab(book, names) {
@@ -123,8 +135,8 @@ async function loadBook(kind, book) {
       || (book.tabs.length === 1 ? book.tabs[0] : "");
     if (!target) throw Error("Could not find the EDL - Cleaned tab.");
     state.events = readEdl(await book.read(target));
-    $("edlLoaded").textContent = book.name + " · " + state.events.length + " events";
-    $("reportTitle").value = clean(book.name).replace(/\.(xlsx?|xlsm)$/i, "") + " - Archival Cost Report";
+    state.edl = {id:book.id, blob:book.blob, name:book.name, tabs:book.tabs};
+    $("edlLoaded").textContent = book.name + " · " + state.events.length + (state.events.length === 1 ? " event" : " events");
     $("sequenceFps").value = "";
   } else {
     const tapeTab = findTab(book, ["Tape Log"]);
@@ -141,6 +153,7 @@ async function loadBook(kind, book) {
     $("vendorNames").innerHTML = grid.map(row => '<option value="' + esc(row.name) + '"></option>').join("");
   }
   state.settings.clear();
+  state.appliedVendors.clear();
   state.corrections.clear();
   state.excluded.clear();
   state.adjustments.clear();
@@ -177,20 +190,22 @@ async function run(task, status) {
   }
 }
 
-for (const [kind, id] of [["edl", "loadEdl"], ["tape", "loadTape"]]) {
-  const status = $(kind + "Status");
-  $(id).addEventListener("click", () => run(async () => {
-    const file = googleFile($(kind + "Link").value);
-    if (kind === "tape" && !file.native) throw Error("Paste a Google Sheets link for the Archive Tracker.");
-    const token = await authorize(file.native ? scopes.read : scopes.drive + " " + scopes.read);
-    await loadBook(kind, file.native ? await sheetsWorkbook(file.id, token) : await driveWorkbook(file, token));
-  }, status));
-  $(kind + "File").addEventListener("change", event => {
-    const file = event.target.files[0];
-    if (file) void run(async () => loadBook(kind, {...workbook(await file.arrayBuffer()), name:file.name}), status);
-    event.target.value = "";
-  });
-}
+$("loadEdl").addEventListener("click",()=>run(async()=>{
+  const file = googleFile($("edlLink").value);
+  const token = await authorize(file.native ? scopes.read : scopes.drive + " " + scopes.read);
+  await loadBook("edl",file.native ? await sheetsWorkbook(file.id,token) : await driveWorkbook(file,token));
+},$("edlStatus")));
+$("edlFile").addEventListener("change",event=>{
+  const file = event.target.files[0];
+  if (file) void run(async()=>loadBook("edl",await excelWorkbook(file,file.name)),$("edlStatus"));
+  event.target.value = "";
+});
+$("loadTape").addEventListener("click",()=>run(async()=>{
+  const file = googleFile($("tapeLink").value);
+  if (!file.native) throw Error("Paste the Archive Tracker’s Google Sheets link.");
+  const token = await authorize(scopes.read);
+  await loadBook("tape",await sheetsWorkbook(file.id,token));
+},$("tapeStatus")));
 
 function field(label, name, value, choices, attributes = "") {
   const control = choices
@@ -233,7 +248,9 @@ function vendorForm(asset, media, terms) {
     '<p data-custom-note hidden><small>Custom rates come from individual assets in the Tape Log. Add any missing amount in Unresolved Assets.</small></p>' +
     (inherited ? '<p data-flat-note><small>The footage flat fee also covers stills with no separate rate.</small></p>' : "") +
     '<label><span>Episode Pricing Notes</span><textarea name="notes">' + esc(terms.notes) + '</textarea></label>' +
-    '<div class="cost-actions"><button type="submit">Apply vendor rates</button></div></form></details>';
+    '<div class="cost-actions"><button type="submit">Apply vendor rates</button></div>' +
+    '<p class="cost-applied" role="status" data-applied>' +
+    (state.appliedVendors.has(asset.vendorId) ? "Vendor rates applied" : "") + '</p></form></details>';
 }
 
 function updateVendorControls(form, change) {
@@ -312,13 +329,20 @@ $("vendorCards").addEventListener("input", event => {
   const form = event.target.closest("form");
   if (!form) return;
   form.dataset.dirty = "true";
+  state.appliedVendors.delete(form.dataset.vendor);
+  form.querySelector("[data-applied]").textContent = "";
   updateVendorControls(form, event.target);
 });
 $("vendorCards").addEventListener("submit", event => {
   event.preventDefault();
   rememberVendorCards();
+  const id = event.target.dataset.vendor;
   saveVendor(event.target);
   refresh();
+  state.appliedVendors.add(id);
+  const updated = [...$("vendorCards").querySelectorAll("form")].find(form => form.dataset.vendor === id);
+  updated?.querySelector('button[type="submit"]').focus();
+  if (updated) updated.querySelector("[data-applied]").textContent = "Vendor rates applied";
 });
 function rememberVendorCards() {
   state.openVendors = new Set([...$("vendorCards").querySelectorAll("details[open] form")].map(form => form.dataset.vendor));
@@ -523,8 +547,28 @@ function table(values, colors, limit = Infinity, formats = {}) {
       }).join("") + '</tr>').join("") + '</tbody></table>';
 }
 
+function exportBlockers() {
+  const groups = [
+    {step:0,label:"Cleaned EDL",reasons:state.events ? [] : ["Select or upload the cleaned EDL."]},
+    {step:1,label:"Archive Tracker",reasons:state.tape ? [] : ["Connect the Archive Tracker’s Google Sheet."]},
+    {step:2,label:"Vendor Review",reasons:[]},
+    {step:3,label:"Unresolved Assets",reasons:[]},
+    {step:4,label:"Final EDL Spot Check",reasons:[]}
+  ];
+  for (const issue of state.result?.missing || []) {
+    if (issue.vendor) groups[2].reasons.push(issue.vendor + " · " + issue.reason);
+    else if (issue.asset) {
+      const asset = state.assets.get(issue.asset);
+      groups[3].reasons.push((asset.arc || asset.example) + " · " + issue.reason);
+    } else if (issue.row) groups[4].reasons.push("Num " + issue.row.event + " · " + issue.reason);
+  }
+  const count = state.result?.overlaps.filter(overlapPending).length || 0;
+  if (count) groups[4].reasons.push(count === 1 ? "1 overlap remains to review." : count + " overlaps remain to review.");
+  return groups.filter(group=>group.reasons.length);
+}
+
 function canExport() {
-  return state.result && !state.result.missing.length && !state.result.overlaps.some(overlapPending);
+  return Boolean(state.result && !state.result.missing.length && !state.result.overlaps.some(overlapPending));
 }
 
 function updateExportButton() {
@@ -532,35 +576,40 @@ function updateExportButton() {
 }
 
 function renderReport() {
+  const blockers = exportBlockers();
+  $("exportBlockers").classList.toggle("cost-export-review",Boolean(blockers.length));
+  $("exportBlockers").innerHTML = blockers.map(({step,label,reasons}) => {
+    const unique = [...new Set(reasons)];
+    return '<div class="cost-item"><strong>' + esc(label) + '</strong><ul class="cost-warning">' +
+      unique.slice(0,4).map(reason=>'<li>' + esc(reason) + '</li>').join("") +
+      (unique.length > 4 ? '<li>' + (unique.length - 4) + ' more in this step</li>' : "") +
+      '</ul><button type="button" data-review-step="' + step + '">Go to ' + esc(label) + '</button></div>';
+  }).join("");
   $("reportContents").hidden = !state.result;
-  if (!state.result) {
-    $("reportReview").textContent = waitForInputs;
-    return;
+  const copy = state.edl && !state.edl.id;
+  const destination = !state.edl ? "" : copy ?
+    "This Excel EDL will be copied to Google Sheets before the cost tabs are added." :
+    "The cost tabs will be added to " + state.edl.name + ".";
+  const skipped = state.result?.overlaps.filter(pair=>overlapLabel(pair) === "Skipped").length || 0;
+  const skipNote = skipped === 1 ? "1 skipped overlap is included in this estimate." :
+    skipped ? skipped + " skipped overlaps are included in this estimate." : "";
+  $("reportReview").textContent = [destination,skipNote].filter(Boolean).join(" ");
+  if (state.result) {
+    const [tracker,summary] = reportTabs(state.result);
+    $("summaryPreview").innerHTML = table(summary.values,null,Infinity,summary.formats);
+    $("trackerPreview").innerHTML = table(tracker.values,tracker.colors,60,tracker.formats) +
+      (tracker.values.length > 61 ? "<p>First 60 events. The export includes all events.</p>" : "");
   }
-  const [tracker, summary] = reportTabs(state.result);
-  $("summaryPreview").innerHTML = table(summary.values,null,Infinity,summary.formats);
-  $("trackerPreview").innerHTML = table(tracker.values,tracker.colors,60,tracker.formats) +
-    (tracker.values.length > 61 ? "<p>First 60 events. The export includes all events.</p>" : "");
-  const vendor = new Set(state.result.missing.filter(issue=>issue.vendor).map(issue=>issue.vendor)).size;
-  const assets = new Set(state.result.missing.filter(issue=>issue.asset).map(issue=>issue.asset)).size;
-  const timing = new Set(state.result.missing.filter(issue=>issue.row).map(issue=>issue.row.id)).size;
-  const overlaps = state.result.overlaps.filter(overlapPending).length;
-  const skipped = state.result.overlaps.filter(pair=>overlapLabel(pair) === "Skipped").length;
-  const pending = [
-    vendor && (vendor + " vendors in Vendor Review"),
-    assets && (assets + " assets in Unresolved Assets"),
-    timing && (timing + " timecode issues in Final EDL Spot Check"),
-    overlaps && (overlaps + " overlaps in Final EDL Spot Check")
-  ].filter(Boolean);
-  $("reportReview").textContent = pending.length ? "Before export, review " + pending.join(" · ") + "." :
-    skipped === 1 ? "1 skipped overlap is included in this estimate." :
-    skipped ? skipped + " skipped overlaps are included in this estimate." : "Ready to export.";
-  $("reportReview").classList.toggle("cost-warning",Boolean(pending.length));
   updateExportButton();
 }
 
+$("exportBlockers").addEventListener("click",event=>{
+  const step = Number(event.target.dataset.reviewStep);
+  if (state.busy || !Number.isInteger(step)) return;
+  showStep(step);
+});
+
 function refresh() {
-  state.generation++;
   $("reportLink").hidden = true;
   $("exportStatus").textContent = "";
   if (state.events && state.tape) {
@@ -624,9 +673,13 @@ function navigate(change, skip = false) {
       changed = true;
     }
   }
-  state.step = Math.max(0,Math.min(state.step + change,panels.length - 1));
+  showStep(state.step + change,changed);
+}
+
+function showStep(step,recalculate = false) {
+  state.step = Math.max(0,Math.min(step,panels.length - 1));
   stepMessage("");
-  if (changed) refresh();
+  if (recalculate) refresh();
   else drawStep();
   panels[state.step].querySelector("h2").focus();
 }
@@ -635,25 +688,64 @@ $("backStep").addEventListener("click",()=>navigate(-1));
 $("nextStep").addEventListener("click",()=>navigate(1));
 $("skipStep").addEventListener("click",()=>navigate(1,true));
 
-$("exportReport").addEventListener("click",()=>run(async()=>{
-  if (!canExport()) throw Error("Complete the pending reviews before export.");
-  const title = clean($("reportTitle").value);
-  if (!title) throw Error("Enter a report name.");
-  const token = await authorize(scopes.write);
-  const tabs = reportTabs(state.result);
-  if (state.export?.generation !== state.generation || state.export?.title !== title) {
-    const response = await googleFetch(sheets + "?fields=spreadsheetId,spreadsheetUrl", token, {
-      properties:{title},
-      sheets:tabs.map(tab => ({properties:{sheetId:tab.id, title:tab.name, gridProperties:{
-        rowCount:Math.max(2,tab.values.length), columnCount:tab.values[0].length, frozenRowCount:1
-      }}}))
-    });
-    state.export = {...await response.json(), generation:state.generation, title};
+function excelMime(name) {
+  if (/\.xls$/i.test(name)) return "application/vnd.ms-excel";
+  if (/\.xlsm$/i.test(name)) return "application/vnd.ms-excel.sheet.macroEnabled.12";
+  return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+}
+
+async function convertExcel(edl,token) {
+  const {blob,name} = edl;
+  const mime = excelMime(name);
+  const sessionStart = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name";
+  let offset = 0;
+  if (edl.uploadUrl) {
+    const status = await googleRequest(edl.uploadUrl,token,{
+      method:"PUT", headers:{"Content-Range":"bytes */" + blob.size}
+    },[308,404,410]);
+    if (status.ok) return status.json();
+    if (status.status === 308) {
+      const last = status.headers.get("Range")?.match(/^bytes=0-(\d+)$/)?.[1];
+      offset = last === undefined ? 0 : Number(last) + 1;
+    } else {
+      edl.uploadUrl = "";
+    }
   }
-  const destination = sheets + "/" + state.export.spreadsheetId + ":batchUpdate";
+  if (!edl.uploadUrl) {
+    const response = await googleRequest(sessionStart,token,{
+      method:"POST",
+      headers:{"Content-Type":"application/json","X-Upload-Content-Type":mime,
+        "X-Upload-Content-Length":String(blob.size)},
+      body:JSON.stringify({name:name.replace(/\.(xlsx?|xlsm)$/i,"") + " - Cost Review",
+        mimeType:"application/vnd.google-apps.spreadsheet"})
+    });
+    const location = response.headers.get("Location");
+    if (!location) throw Error("Google Drive did not return an upload link. Retry the Excel conversion.");
+    const url = new URL(location,sessionStart);
+    if (url.origin !== "https://www.googleapis.com" || !url.pathname.endsWith("/drive/v3/files")) {
+      throw Error("Google Drive returned an unexpected upload address.");
+    }
+    edl.uploadUrl = url.href;
+  }
+  if (offset >= blob.size) throw Error("Google Drive is still processing the Excel workbook. Retry in a moment.");
+  const completed = await googleRequest(edl.uploadUrl,token,{
+    method:"PUT",
+    headers:{"Content-Type":mime,"Content-Range":"bytes " + offset + "-" + (blob.size - 1) + "/" + blob.size},
+    body:blob.slice(offset)
+  },[308]);
+  if (!completed.ok) throw Error("The Excel upload is incomplete. Click Add Cost Tabs to EDL to resume.");
+  return completed.json();
+}
+
+async function writeCostTabs(id,result,token) {
+  const workbookUrl = sheets + "/" + id;
+  const fields = "sheets(properties(sheetId,title,index,sheetType,gridProperties(rowCount,columnCount)),developerMetadata(metadataKey,metadataValue))";
+  const workbook = await (await googleFetch(workbookUrl + "?fields=" + encodeURIComponent(fields),token)).json();
+  const {summaryId,requests} = planCostTabs(workbook.sheets || [],result);
+  const destination = workbookUrl + ":batchUpdate";
   const encoder = new TextEncoder();
   let batch = [], bytes = 0;
-  for (const request of sheetRequests(tabs)) {
+  for (const request of requests) {
     const size = encoder.encode(JSON.stringify(request)).length + 1;
     if (batch.length && bytes + size > 1700000) {
       await googleFetch(destination,token,{requests:batch});
@@ -664,11 +756,38 @@ $("exportReport").addEventListener("click",()=>run(async()=>{
     bytes += size;
   }
   if (batch.length) await googleFetch(destination,token,{requests:batch});
-  $("reportLink").href = state.export.spreadsheetUrl;
+  return summaryId;
+}
+
+$("exportReport").addEventListener("click",()=>run(async()=>{
+  if (!canExport()) throw Error("Complete the pending reviews before export.");
+  const edl = state.edl;
+  const needsCopy = !edl.id;
+  if (needsCopy) {
+    const collision = edl.tabs.find(tab=>["cost by source","cost tracker"].includes(key(tab)));
+    if (collision) throw Error('The Excel EDL already has a tab named "' + collision +
+      '". Rename the tab in Excel and reload the file before adding the cost tabs.');
+  }
+  const token = await authorize(needsCopy ? scopes.write + " " + scopes.create : scopes.write);
+  if (needsCopy) {
+    $("exportStatus").textContent = "Converting the Excel EDL to Google Sheets…";
+    const copy = await convertExcel(edl,token);
+    if (!copy.id) throw Error("Google Drive did not return a spreadsheet ID for the converted EDL.");
+    edl.id = copy.id;
+    edl.name = copy.name || edl.name;
+    edl.blob = null;
+    edl.uploadUrl = "";
+    renderReport();
+  }
+  $("exportStatus").textContent = "Writing cost tabs to the EDL…";
+  const summaryId = await writeCostTabs(edl.id,state.result,token);
+  $("reportLink").href = "https://docs.google.com/spreadsheets/d/" + edl.id + "/edit#gid=" + summaryId;
   $("reportLink").hidden = false;
+  $("exportStatus").textContent = "Cost by Source and Cost Tracker added to " + edl.name + ".";
 },$("exportStatus")));
 
 const incoming = new URLSearchParams(location.search).get("edl");
 if (incoming) $("edlLink").value = incoming;
 drawStep();
+
 

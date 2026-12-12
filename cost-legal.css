@@ -53,3 +53,11 @@
 .cost-card .cost-skip-note {margin-top:10px;}
 .cost-card textarea {width:100%; min-height:62px; color:#f2f5ff; background:#0b1229; border:1px solid #51608b; border-radius:7px; padding:8px 10px; resize:vertical; font:inherit;}
 
+
+.cost-card .cost-applied {margin:6px 0 0; color:#a6ebc5;}
+.cost-card .cost-applied:empty {margin:0;}
+.cost-export-review {display:grid; gap:8px; margin-top:12px;}
+.cost-export-review details {padding:9px 12px;}
+.cost-export-review summary {color:#ffd7a1;}
+.cost-export-review ul {margin:8px 0 10px; padding-left:22px;}
+

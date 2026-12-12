@@ -1,4 +1,4 @@
-import { CLASSES, COLORS, key } from "./cost-engine.mjs?v=1.1";
+import { CLASSES, COLORS, key } from "./cost-engine.mjs?v=1.2";
 
 const currency = {type:"CURRENCY", pattern:'"$"#,##0.00;("$"#,##0.00)'};
 const decimal = {type:"NUMBER", pattern:"0.0000"};
@@ -84,6 +84,70 @@ export function sheetRequests(tabs) {
         properties:{pixelSize}, fields:"pixelSize"}
     })));
   });
+}
+
+
+
+
+const reportTag = "lovelyRunnerCostTab";
+
+export function planCostTabs(workbookSheets, result) {
+  const [tracker, summary] = reportTabs(result);
+  const reports = [summary, tracker];
+  const byTitle = new Map(workbookSheets.map(sheet => [key(sheet.properties.title), sheet]));
+  const found = reports.map(tab => byTitle.get(key(tab.name)));
+  for (const [i, sheet] of found.entries()) {
+    if (!sheet) continue;
+    const managed = sheet.developerMetadata?.some(metadata =>
+      metadata.metadataKey === reportTag && metadata.metadataValue === reports[i].name);
+    if (!managed || (sheet.properties.sheetType && sheet.properties.sheetType !== "GRID")) {
+      throw Error('The EDL already has a tab named "' + sheet.properties.title +
+        '". Rename that tab in Google Sheets before adding the cost tabs.');
+    }
+  }
+
+  const usedIds = new Set(workbookSheets.map(sheet => sheet.properties.sheetId));
+  const prepare = [];
+  const clear = [];
+  let nextId = 1000;
+  for (const [i, tab] of reports.entries()) {
+    const sheet = found[i];
+    const grid = sheet?.properties.gridProperties;
+    const rowCount = Math.max(2, tab.values.length, grid?.rowCount || 0);
+    const columnCount = Math.max(tab.values[0].length, grid?.columnCount || 0);
+    const gridProperties = {rowCount, columnCount, frozenRowCount:1};
+
+    if (!sheet) {
+      while (usedIds.has(nextId)) nextId++;
+      const sheetId = nextId++;
+      tab.id = sheetId;
+      const index = i === 0 ? found[1]?.properties.index : found[0]?.properties.index + 1;
+      const properties = {sheetId, title:tab.name, gridProperties};
+      if (Number.isInteger(index)) properties.index = index;
+      prepare.push({addSheet:{properties}}, {createDeveloperMetadata:{developerMetadata:{
+        metadataKey:reportTag, metadataValue:tab.name, location:{sheetId}, visibility:"DOCUMENT"
+      }}});
+      continue;
+    }
+
+    const sheetId = sheet.properties.sheetId;
+    tab.id = sheetId;
+    const properties = {sheetId, gridProperties};
+    const fields = ["gridProperties.rowCount","gridProperties.columnCount","gridProperties.frozenRowCount"];
+    if (i === 0 && found[1] && sheet.properties.index > found[1].properties.index) {
+      properties.index = found[1].properties.index;
+      fields.push("index");
+    }
+    prepare.push({updateSheetProperties:{properties,fields:fields.join(",")}});
+    if (rowCount > tab.values.length) {
+      clear.push({updateCells:{
+        range:{sheetId,startRowIndex:tab.values.length,endRowIndex:rowCount,
+          startColumnIndex:0,endColumnIndex:tab.values[0].length},
+        fields:"userEnteredValue,userEnteredFormat"
+      }});
+    }
+  }
+  return {summaryId:summary.id, requests:[...prepare, ...sheetRequests(reports), ...clear]};
 }
 
 

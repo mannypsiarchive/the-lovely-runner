@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { CLASSES, COLORS, arcOf, calculate, fpsFrom, frames, key, prepare, readEdl, readTape, readVendors, readTrackerVendors, resolveArc } from "./cost-engine.mjs";
-import { reportTabs, sheetRequests } from "./cost-sheet.mjs";
+import { reportTabs, sheetRequests, planCostTabs } from "./cost-sheet.mjs";
 
 const EDL = ["Num","Reel","Type","Tracks","Src In","Src Out","Dst In","Dst Out","Src Dur"];
 const TAPE = ["ARC","Final File Name","Vendor/Source","Source File Name","STILL(S)/FTG(F)","Archival Class","Pond5 Cost"];
@@ -255,3 +255,58 @@ test("a vendor's custom rate never fills a missing individual Tape Log cost", ()
     [asset("ARC1","Stock","one")],[["Stock","Custom Cost",250]]);
   assert.match(run().missing[0].reason,/custom cost/);
 });
+
+
+const worksheet = (sheetId,title,index,rows=100,tag="") => ({
+  properties:{sheetId,title,index,sheetType:"GRID",gridProperties:{rowCount:rows,columnCount:30}},
+  developerMetadata:tag ? [{metadataKey:"lovelyRunnerCostTab",metadataValue:tag}] : []
+});
+const smallReport = {rows:[],sources:[],total:0};
+
+test("the selected EDL keeps its tabs and receives Cost by Source before Cost Tracker", () => {
+  const sheets = [worksheet(0,"EDL",0),worksheet(1000,"EDL - Cleaned",1)];
+  const plan = planCostTabs(sheets,smallReport);
+  const added = plan.requests.filter(request=>request.addSheet).map(request=>request.addSheet.properties);
+  assert.deepEqual(added.map(tab=>tab.title),["COST BY SOURCE","COST TRACKER"]);
+  assert.deepEqual(added.map(tab=>tab.sheetId),[1001,1002]);
+  assert.equal(plan.summaryId,1001);
+  assert.deepEqual(plan.requests.filter(request=>request.createDeveloperMetadata)
+    .map(request=>request.createDeveloperMetadata.developerMetadata.location.sheetId),[1001,1002]);
+  assert.ok(!plan.requests.some(request=>request.updateSheetProperties || request.deleteSheet));
+});
+
+test("an export retry updates only its two managed tabs and clears stale report rows", () => {
+  const sheets = [
+    worksheet(1,"EDL",0),worksheet(2,"EDL - Cleaned",1),
+    worksheet(15,"COST TRACKER",2,120,"COST TRACKER"),worksheet(20,"COST BY SOURCE",3,200,"COST BY SOURCE")
+  ];
+  const plan = planCostTabs(sheets,smallReport);
+  assert.equal(plan.summaryId,20);
+  assert.equal(plan.requests.filter(request=>request.addSheet).length,0);
+  const updated = plan.requests.filter(request=>request.updateSheetProperties)
+    .map(request=>request.updateSheetProperties.properties);
+  assert.deepEqual(updated.map(tab=>tab.sheetId),[20,15]);
+  assert.equal(updated[0].index,2);
+  const cleared = plan.requests.filter(request=>request.updateCells?.range)
+    .map(request=>request.updateCells.range);
+  assert.deepEqual(cleared.map(range=>[range.sheetId,range.startRowIndex,range.endRowIndex,range.endColumnIndex]),
+    [[20,2,200,9],[15,1,120,15]]);
+});
+
+test("a missing report half is inserted next to its managed partner", () => {
+  const cleaned = worksheet(1,"EDL - Cleaned",0);
+  const tracker = worksheet(2,"COST TRACKER",1,120,"COST TRACKER");
+  const summary = worksheet(3,"COST BY SOURCE",1,120,"COST BY SOURCE");
+  assert.deepEqual(planCostTabs([cleaned,tracker],smallReport).requests
+    .filter(request=>request.addSheet).map(request=>[request.addSheet.properties.title,request.addSheet.properties.index]),
+    [["COST BY SOURCE",1]]);
+  assert.deepEqual(planCostTabs([cleaned,summary],smallReport).requests
+    .filter(request=>request.addSheet).map(request=>[request.addSheet.properties.title,request.addSheet.properties.index]),
+    [["COST TRACKER",2]]);
+});
+
+test("export refuses to overwrite an existing user-owned Cost Tracker tab", () => {
+  const sheets = [worksheet(1,"EDL - Cleaned",0),worksheet(2,"Cost Tracker",1)];
+  assert.throws(()=>planCostTabs(sheets,smallReport),/already has a tab named "Cost Tracker"/);
+});
+
