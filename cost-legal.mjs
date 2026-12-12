@@ -1,14 +1,15 @@
 import {
   RATE_TYPES, CLASSES, clean, key, number, readEdl, readTape, readTrackerVendors,
   prepare, calculate, mediaPricing, resolveArc
-} from "./cost-engine.mjs?v=1.2";
-import { reportTabs, planCostTabs } from "./cost-sheet.mjs?v=1.2";
+} from "./cost-engine.mjs?v=1.3";
+import { reportTabs, planCostTabs, vendorReportTitle } from "./cost-sheet.mjs?v=1.3";
 
 const $ = id => document.getElementById(id);
 const esc = input => String(input ?? "").replace(/[&<>"']/g, c => ({
   "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"
 })[c]);
 const money = new Intl.NumberFormat("en-US", {style:"currency", currency:"USD"});
+const rateMoney = new Intl.NumberFormat("en-US", {style:"currency", currency:"USD", maximumFractionDigits:6});
 const state = {
   step:0, events:null, tape:null, grid:[], settings:new Map(), corrections:new Map(),
   adjustments:new Map(), excluded:new Set(), overlapDecisions:new Map(), assetId:"",
@@ -535,15 +536,15 @@ spot.addEventListener("click", event => {
 });
 $("sequenceFps").addEventListener("change",refresh);
 
-function table(values, colors, limit = Infinity, formats = {}) {
+function table(values, colors, limit = Infinity, formats = {}, sectionRows = new Set()) {
   return '<table><thead><tr>' + values[0].map(value => '<th scope="col">' + esc(value) + '</th>').join("") +
     '</tr></thead><tbody>' + values.slice(1, limit + 1).map((row, index) =>
-      '<tr' + (colors?.[index + 1] ? ' class="clearance-row" style="background:' + colors[index + 1] + '"' : '') +
+      '<tr' + (sectionRows.has(index + 1) ? ' class="cost-vendor-section"' : colors?.[index + 1] ? ' class="clearance-row" style="background:' + colors[index + 1] + '"' : '') +
       '>' + row.map((value,column) => {
         const format = formats[column];
         const display = typeof value !== "number" || !format ? value :
-          format.type === "CURRENCY" ? money.format(value) : value.toFixed(4);
-        return '<td>' + esc(display) + '</td>';
+          format.type === "CURRENCY" ? (format.pattern.endsWith("####") ? rateMoney : money).format(value) : value.toFixed(4);
+        return '<td>' + esc(display).replaceAll('\n', '<br>') + '</td>';
       }).join("") + '</tr>').join("") + '</tbody></table>';
 }
 
@@ -595,10 +596,12 @@ function renderReport() {
     skipped ? skipped + " skipped overlaps are included in this estimate." : "";
   $("reportReview").textContent = [destination,skipNote].filter(Boolean).join(" ");
   if (state.result) {
-    const [tracker,summary] = reportTabs(state.result);
+    const [tracker,summary,vendors] = reportTabs(state.result);
     $("summaryPreview").innerHTML = table(summary.values,null,Infinity,summary.formats);
     $("trackerPreview").innerHTML = table(tracker.values,tracker.colors,60,tracker.formats) +
       (tracker.values.length > 61 ? "<p>First 60 events. The export includes all events.</p>" : "");
+    $("vendorReportPreview").hidden = vendors.values.length <= 1;
+    $("vendorPreview").innerHTML = table(vendors.values,vendors.colors,Infinity,vendors.formats,vendors.sectionRows);
   }
   updateExportButton();
 }
@@ -762,9 +765,12 @@ async function writeCostTabs(id,result,token) {
 $("exportReport").addEventListener("click",()=>run(async()=>{
   if (!canExport()) throw Error("Complete the pending reviews before export.");
   const edl = state.edl;
+  const perSecond = state.result.rows.some(row=>row.archival && row.basis === "Per Second");
+  const reportNames = perSecond ? ["cost by source","cost tracker",key(vendorReportTitle)] :
+    ["cost by source","cost tracker"];
   const needsCopy = !edl.id;
   if (needsCopy) {
-    const collision = edl.tabs.find(tab=>["cost by source","cost tracker"].includes(key(tab)));
+    const collision = edl.tabs.find(tab=>reportNames.includes(key(tab)));
     if (collision) throw Error('The Excel EDL already has a tab named "' + collision +
       '". Rename the tab in Excel and reload the file before adding the cost tabs.');
   }
@@ -783,7 +789,8 @@ $("exportReport").addEventListener("click",()=>run(async()=>{
   const summaryId = await writeCostTabs(edl.id,state.result,token);
   $("reportLink").href = "https://docs.google.com/spreadsheets/d/" + edl.id + "/edit#gid=" + summaryId;
   $("reportLink").hidden = false;
-  $("exportStatus").textContent = "Cost by Source and Cost Tracker added to " + edl.name + ".";
+  const added = perSecond ? "Cost by Source, Cost Tracker, and Vendor Report" : "Cost by Source and Cost Tracker";
+  $("exportStatus").textContent = added + " added to " + edl.name + ".";
 },$("exportStatus")));
 
 const incoming = new URLSearchParams(location.search).get("edl");

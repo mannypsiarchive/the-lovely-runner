@@ -270,7 +270,7 @@ test("the selected EDL keeps its tabs and receives Cost by Source before Cost Tr
   assert.deepEqual(added.map(tab=>tab.title),["COST BY SOURCE","COST TRACKER"]);
   assert.deepEqual(added.map(tab=>tab.sheetId),[1001,1002]);
   assert.equal(plan.summaryId,1001);
-  assert.deepEqual(plan.requests.filter(request=>request.createDeveloperMetadata)
+  assert.deepEqual(plan.requests.filter(request=>request.createDeveloperMetadata?.developerMetadata.metadataKey==="lovelyRunnerCostTab")
     .map(request=>request.createDeveloperMetadata.developerMetadata.location.sheetId),[1001,1002]);
   assert.ok(!plan.requests.some(request=>request.updateSheetProperties || request.deleteSheet));
 });
@@ -287,10 +287,10 @@ test("an export retry updates only its two managed tabs and clears stale report 
     .map(request=>request.updateSheetProperties.properties);
   assert.deepEqual(updated.map(tab=>tab.sheetId),[20,15]);
   assert.equal(updated[0].index,2);
-  const cleared = plan.requests.filter(request=>request.updateCells?.range)
+  const cleared = plan.requests.filter(request=>request.updateCells?.range?.startColumnIndex===0)
     .map(request=>request.updateCells.range);
   assert.deepEqual(cleared.map(range=>[range.sheetId,range.startRowIndex,range.endRowIndex,range.endColumnIndex]),
-    [[20,2,200,9],[15,1,120,15]]);
+    [[20,2,200,8],[15,1,120,15]]);
 });
 
 test("a missing report half is inserted next to its managed partner", () => {
@@ -308,5 +308,56 @@ test("a missing report half is inserted next to its managed partner", () => {
 test("export refuses to overwrite an existing user-owned Cost Tracker tab", () => {
   const sheets = [worksheet(1,"EDL - Cleaned",0),worksheet(2,"Cost Tracker",1)];
   assert.throws(()=>planCostTabs(sheets,smallReport),/already has a tab named "Cost Tracker"/);
+});
+
+
+test("Cost by Source shows billed units and unit prices, with vendor fees added once", () => {
+  const edl=[event(1,"ARC1",0,24,0,24),event(2,"ARC1",0,24,24,48),event(3,"ARC2",0,12,48,60),
+    event(4,"ARC3",0,12,60,72),event(5,"ARC4",0,12,72,84),event(6,"ARC5",0,12,84,96),
+    event(7,"ARC6",0,12,96,108),event(8,"ARC7",0,12,108,120)];
+  const tape=[asset("ARC1","Mixed","clip"),asset("ARC2","Mixed","photo","S"),asset("ARC3","Mixed","photo","S"),
+    asset("ARC4","Flat","flat one"),asset("ARC5","Flat","flat two","S"),
+    asset("ARC6","Custom","piece one","F","E",20),asset("ARC7","Custom","piece two","F","E",30)];
+  const rates=[["Mixed","Per Second",100,"Per Asset",75,null,2,50],
+    ["Flat","Flat Fee",250,"Flat Fee",250],["Custom","Custom Cost"]];
+  const {run}=setup(edl,tape,rates);
+  const result=run();
+  assert.equal(result.missing.length,0);
+  const [tracker,summary,vendors] = reportTabs(result);
+  assert.deepEqual(summary.values[0],["Source","Billable Quantity","Price per Unit","Licensing Cost",
+    "Minimum Adjustment","Mastering Fees","Total","Episode Cost Notes"]);
+  assert.deepEqual(summary.values.find(row=>row[0]==="Mixed").slice(1,7),
+    ["1 second\n1 asset","$100.00\n$75.00",175,100,50,325]);
+  assert.deepEqual(summary.values.find(row=>row[0]==="Flat").slice(1,4),["1 flat fee",250,250]);
+  assert.deepEqual(summary.values.find(row=>row[0]==="Custom").slice(1,4),["2 assets","Varies by asset",50]);
+  assert.deepEqual(summary.values[1].slice(3,7),[475,100,50,625]);
+  assert.deepEqual(vendors.values[0],tracker.values[0]);
+  assert.deepEqual([...vendors.sectionRows],[1]);
+  assert.equal(vendors.values[1][1],"Mixed");
+  assert.equal(vendors.values[1][14],100);
+  assert.deepEqual(vendors.values.slice(2).map(row=>[row[0],row[14]]),[["1",100],["2",0]]);
+  assert.equal(sheetRequests([summary])[0].updateCells.rows[0].values[1].userEnteredFormat.wrapStrategy,"WRAP");
+  const tabs=planCostTabs([worksheet(1,"EDL - Cleaned",0)],result).requests.filter(request=>request.addSheet);
+  assert.deepEqual(tabs.map(tab=>tab.addSheet.properties.title),["COST BY SOURCE","COST TRACKER","VENDOR REPORT"]);
+});
+
+test("v1.2 summary notes column is cleared once when migrating the report", () => {
+  const old = worksheet(4,"COST BY SOURCE",1,100,"COST BY SOURCE");
+  const plan=planCostTabs([old],smallReport);
+  const migrated=plan.requests.findIndex(request=>request.updateCells?.range?.startColumnIndex===8);
+  const stamped=plan.requests.findIndex(request=>request.createDeveloperMetadata?.developerMetadata.metadataKey==="lovelyRunnerCostSummaryLayout");
+  assert.ok(migrated >= 0 && stamped > migrated);
+  old.developerMetadata.push({metadataKey:"lovelyRunnerCostSummaryLayout",metadataValue:"8"});
+  assert.ok(!planCostTabs([old],smallReport).requests.some(request=>request.updateCells?.range?.startColumnIndex===8));
+});
+
+test("Vendor Report is optional and clears stale data when per-second usage disappears", () => {
+  const prior=worksheet(6,"VENDOR REPORT",2,50,"VENDOR REPORT");
+  const plan=planCostTabs([prior],smallReport);
+  assert.ok(plan.requests.some(request=>request.updateCells?.range?.sheetId===6));
+  const rows=plan.requests.find(request=>request.updateCells?.start?.sheetId===6).updateCells.rows;
+  assert.equal(rows[1].values[1].userEnteredValue.stringValue,"No per-second usage");
+  const unrelated=worksheet(7,"Vendor Report",2);
+  assert.ok(!planCostTabs([unrelated],smallReport).requests.some(request=>request.updateSheetProperties?.properties.sheetId===7));
 });
 

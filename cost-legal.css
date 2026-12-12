@@ -61,3 +61,5 @@
 .cost-export-review summary {color:#ffd7a1;}
 .cost-export-review ul {margin:8px 0 10px; padding-left:22px;}
 
+.cost-table .cost-vendor-section td {background:#e7eaf7; color:#17213d; font-weight:700;}
+#summaryPreview td:last-child {white-space:normal; min-width:230px; max-width:350px;}

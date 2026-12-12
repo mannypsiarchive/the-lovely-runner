@@ -348,6 +348,7 @@ export function calculate(events, assets, settings, excluded, sequenceOverride, 
         vendorIssues(name, "Enter the rate for " + media + ".");
       if (type === "Flat Fee" && rate !== null && !chargedFlatFees.has(rate)) {
         row.cost = rate;
+        row.billableUnits = 1;
         chargedFlatFees.add(rate);
       }
     }
@@ -369,6 +370,7 @@ export function calculate(events, assets, settings, excluded, sequenceOverride, 
       } else {
         group[0].cost = group[0].basis === "Custom Cost" ? manualCosts[0] : rates[0] ?? 0;
         if (group[0].basis === "Custom Cost") group[0].rate = manualCosts[0];
+        if (group[0].rate !== null) group[0].billableUnits = 1;
       }
     }
 
