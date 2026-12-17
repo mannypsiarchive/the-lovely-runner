@@ -1,4 +1,4 @@
-const LOGGER_BUILD = "1.31";
+const LOGGER_BUILD = "1.32";
 const MAX_BATCH_FILES = 200;
 
 /*
@@ -28,6 +28,7 @@ const state = {
   renameRecords: [],
   manualVendors: [],
   manualOverrides: {},
+  arcBaseNumber: 1,
   trackerOptions: { hires: [], archivalClass: [], episode: [] },
 };
 
@@ -228,6 +229,7 @@ async function loadTracker() {
 
     state.spreadsheetTitle = response.result.properties.title;
     state.tabs = response.result.sheets.map((sheet) => sheet.properties);
+    await loadArcNumberBase();
     await loadManualVendors();
     $("trackerSummary").textContent = state.spreadsheetTitle + " is connected with read/write authorization.";
     const trackerDetails = $("trackerDetails");
@@ -245,6 +247,36 @@ async function loadTracker() {
     setStatus("Could not read this sheet: " + getErrorMessage(error), "error");
     $("trackerCard").classList.add("hidden");
     $("clipLogCard").classList.add("hidden");
+  }
+}
+
+// Find the ARC ID represented by the first data row. Standard trackers begin
+// with ARC0001 at row 2; sequels can begin at a later ARC while still using the
+// same compact tracker rows and the same filename formula.
+async function loadArcNumberBase() {
+  state.arcBaseNumber = 1;
+  const tapeLog = state.tabs.find((tab) => tab.title === "TAPE LOG");
+  const lastRow = Math.max(2, Number(tapeLog?.gridProperties?.rowCount) || 40000);
+  try {
+    const response = await gapi.client.sheets.spreadsheets.values.get({
+      spreadsheetId: state.spreadsheetId,
+      range: quoteSheetName("TAPE LOG") + "!A2:A" + lastRow,
+      valueRenderOption: "FORMATTED_VALUE",
+    });
+    const values = response.result.values || [];
+    for (let index = 0; index < values.length; index++) {
+      const match = String(values[index]?.[0] || "").match(/ARC(\d+)_/i);
+      if (!match) continue;
+      const arcAtRow = Number(match[1]);
+      const sheetRow = index + 2;
+      const inferredBase = arcAtRow - (sheetRow - 2);
+      if (Number.isSafeInteger(inferredBase) && inferredBase >= 1) {
+        state.arcBaseNumber = inferredBase;
+        return;
+      }
+    }
+  } catch (error) {
+    console.warn("Could not infer the tracker ARC starting number; using standard ARC0001 mapping:", getErrorMessage(error));
   }
 }
 
@@ -334,15 +366,28 @@ function arcNumberForIndex(startValue, index) {
   return start === null ? "" : formatArcNumber(start + index);
 }
 
+function trackerRowForArc(arcNumber) {
+  return Number(arcNumber) - state.arcBaseNumber + 2;
+}
+
+function trackerRowsForArcRange(start, end) {
+  return Array.from({ length: end - start + 1 }, (_, index) => {
+    const arc = start + index;
+    return { arc, row: trackerRowForArc(arc) };
+  });
+}
+
 function getClipRows() {
   const startValue = $("arcStart").value.trim();
   const start = parseArcStart(startValue);
   if (start === null) return [];
   return state.clipFiles.filter((file) => classifyClip(file.name)).map((file, index) => {
     const type = classifyClip(file.name);
+    const arc = start + index;
     return {
       file,
-      row: start + index + 1,
+      arc,
+      row: trackerRowForArc(arc),
       sourceName: sourceFileName(file.name),
       type,
     };
@@ -613,12 +658,14 @@ async function updateClipPreview() {
 
   const arcReadback = $("arcStartReadback");
   if (arcReadback) {
-    arcReadback.textContent = "First asset: ARC" + formatArcNumber(start) + " · writes to tracker row " + (start + 1) + ".";
+    const firstRow = trackerRowForArc(start);
+    arcReadback.textContent = "First asset: ARC" + formatArcNumber(start) + " · tracker row " + firstRow + " (asset slot " + (firstRow - 1) + ").";
   }
 
   const allRows = files.map((file, index) => ({
     file,
-    row: start + index + 1,
+    arc: start + index,
+    row: trackerRowForArc(start + index),
     sourceName: sourceFileName(file.name),
     type: classifyClip(file.name),
   }));
@@ -684,7 +731,7 @@ async function applyManualVendor() {
       $("manualVendorStatus").textContent = "Enter a valid Manual ARC Start and Manual ARC End.";
       return;
     }
-    rows = Array.from({ length: end - start + 1 }, (_, index) => ({ row: start + index + 1 }));
+    rows = trackerRowsForArcRange(start, end);
   }
   if (!rows.length) {
     $("manualVendorStatus").textContent = "Choose a Source Folder or enter an ARC range first.";
@@ -730,7 +777,7 @@ async function applyTrackerAdjustment(type) {
       $("adjustmentStatus").textContent = "Enter a valid Adjustment ARC Start and Adjustment ARC End.";
       return;
     }
-    rows = Array.from({ length: end - start + 1 }, (_, index) => ({ row: start + index + 1 }));
+    rows = trackerRowsForArcRange(start, end);
   }
   if (!rows.length) {
     $("adjustmentStatus").textContent = "Choose a Source Folder or enter an ARC range first.";
@@ -744,8 +791,8 @@ async function applyTrackerAdjustment(type) {
     await batchUpdateSheetValues(data);
     rows.forEach((row) => { state.manualOverrides[row.row] = { ...(state.manualOverrides[row.row] || {}), [config.column]: value }; });
     if (mode === "batch") await updateClipPreview();
-    const arcStart = rows.length ? rows[0].row - 1 : null;
-    const arcEnd = rows.length ? rows[rows.length - 1].row - 1 : null;
+    const arcStart = rows.length ? rows[0].arc : null;
+    const arcEnd = rows.length ? rows[rows.length - 1].arc : null;
     const arcSpan = rows.length
       ? " (ARC" + formatArcNumber(arcStart) + (arcEnd === arcStart ? "" : "–ARC" + formatArcNumber(arcEnd)) + ")"
       : "";
