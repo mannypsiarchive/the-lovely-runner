@@ -1,4 +1,4 @@
-const LOGGER_BUILD = "1.32";
+const LOGGER_BUILD = "1.33";
 const MAX_BATCH_FILES = 200;
 
 /*
@@ -229,8 +229,7 @@ async function loadTracker() {
 
     state.spreadsheetTitle = response.result.properties.title;
     state.tabs = response.result.sheets.map((sheet) => sheet.properties);
-    await loadArcNumberBase();
-    await loadManualVendors();
+    await Promise.all([loadArcNumberBase(), loadManualVendors()]);
     $("trackerSummary").textContent = state.spreadsheetTitle + " is connected with read/write authorization.";
     const trackerDetails = $("trackerDetails");
     if (trackerDetails) {
@@ -256,7 +255,9 @@ async function loadTracker() {
 async function loadArcNumberBase() {
   state.arcBaseNumber = 1;
   const tapeLog = state.tabs.find((tab) => tab.title === "TAPE LOG");
-  const lastRow = Math.max(2, Number(tapeLog?.gridProperties?.rowCount) || 40000);
+  // The first existing ARC entry establishes the tracker offset. Read a small
+  // leading window instead of the entire 40,000-row column during startup.
+  const lastRow = Math.min(250, Math.max(2, Number(tapeLog?.gridProperties?.rowCount) || 250));
   try {
     const response = await gapi.client.sheets.spreadsheets.values.get({
       spreadsheetId: state.spreadsheetId,
