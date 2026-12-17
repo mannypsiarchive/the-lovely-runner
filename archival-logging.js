@@ -1,4 +1,4 @@
-const LOGGER_BUILD = "1.33";
+const LOGGER_BUILD = "1.34";
 const MAX_BATCH_FILES = 200;
 
 /*
@@ -29,6 +29,8 @@ const state = {
   manualVendors: [],
   manualOverrides: {},
   arcBaseNumber: 1,
+  previewTimer: null,
+  previewRequestId: 0,
   trackerOptions: { hires: [], archivalClass: [], episode: [] },
 };
 
@@ -402,10 +404,10 @@ function getCurrentBatchRows() {
   return getClipRows();
 }
 
-async function prepareClipRows() {
+async function prepareClipRows({ readEmbeddedMetadata = true } = {}) {
   const baseRows = await Promise.all(getClipRows().map(async (row) => ({
     ...row,
-    alamyMetadata: await readAlamyMetadata(row.file),
+    alamyMetadata: readEmbeddedMetadata ? await readAlamyMetadata(row.file) : null,
   })));
   const linkedRows = await readSourceLinks(baseRows);
   const folderFiles = baseRows.map((row) => ({
@@ -504,8 +506,8 @@ function alamyLinkMatchesFile(sourceLink, linkedId, entry) {
 async function readSourceLinks(rows) {
   if (!state.spreadsheetId || !rows.length) return rows.map((row) => ({ ...row, sourceLink: "" }));
   const valueRanges = [];
-  for (let offset = 0; offset < rows.length; offset += 25) {
-    const rowChunk = rows.slice(offset, offset + 25);
+  for (let offset = 0; offset < rows.length; offset += 100) {
+    const rowChunk = rows.slice(offset, offset + 100);
     const response = await gapi.client.sheets.spreadsheets.values.batchGet({
       spreadsheetId: state.spreadsheetId,
       ranges: rowChunk.map((item) => quoteSheetName("TAPE LOG") + "!O" + item.row),
@@ -622,7 +624,15 @@ function descriptionFromSourceLink(sourceLink) {
   }
 }
 
+function scheduleClipPreview() {
+  if (state.previewTimer) clearTimeout(state.previewTimer);
+  state.previewRequestId++;
+  $("logClipButton").disabled = true;
+  state.previewTimer = setTimeout(() => updateClipPreview(), 220);
+}
+
 async function updateClipPreview() {
+  const requestId = ++state.previewRequestId;
   const startValue = $("arcStart").value.trim();
   const start = parseArcStart(startValue);
   const preview = $("clipPreview");
@@ -657,6 +667,9 @@ async function updateClipPreview() {
     return;
   }
 
+  $("clipSelectionStatus").textContent = "Preparing tracker preview…";
+  $("logClipButton").disabled = true;
+
   const arcReadback = $("arcStartReadback");
   if (arcReadback) {
     const firstRow = trackerRowForArc(start);
@@ -674,7 +687,8 @@ async function updateClipPreview() {
   const rows = allRows.filter((item) => item.type);
   updateAssetRangeFields(rows.length, startValue);
   state.clipFiles = rows.map((item) => item.file);
-  const adjustedRows = await prepareClipRows();
+  const adjustedRows = await prepareClipRows({ readEmbeddedMetadata: false });
+  if (requestId !== state.previewRequestId) return;
   state.clipRows = adjustedRows;
 
   $("clipSelectionStatus").textContent =
@@ -1135,7 +1149,7 @@ window.addEventListener("load", () => {
     $("clipFolder").click();
   });
   $("arcStart").value = "";
-  $("arcStart").addEventListener("input", updateClipPreview);
+  $("arcStart").addEventListener("input", scheduleClipPreview);
   document.querySelectorAll('input[name="manualApplyMode"]').forEach((radio) => {
     radio.addEventListener("change", () => {
       $("manualRangeFields").classList.toggle("hidden", radio.value !== "range" || !radio.checked);
