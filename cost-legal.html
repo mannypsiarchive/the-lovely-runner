@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Cost Report and Legal Flag Generator · The Lovely Runner</title>
   <link rel="stylesheet" href="style.css">
-  <link rel="stylesheet" href="cost-legal.css?v=1.5">
+  <link rel="stylesheet" href="cost-legal.css?v=1.6">
 </head>
 <body>
 <main class="app-shell cost-shell">
@@ -13,7 +13,7 @@
   <header class="hero">
     <div>
       <div class="eyebrow">ARCHIVAL WORKFLOW SUITE</div>
-      <h1>Cost Report and Legal Flag Generator <span class="version-tag">1.5</span></h1>
+      <h1>Cost Report and Legal Flag Generator <span class="version-tag">1.6</span></h1>
       <p>Estimate episode archival costs from your cleaned EDL and Archive Tracker.</p>
     </div>
   </header>
@@ -25,10 +25,9 @@
   </nav>
   <section class="card cost-card" data-step="0" aria-labelledby="edlHeading">
     <h2 id="edlHeading" tabindex="-1">Step 1 · Cleaned EDL</h2>
-    <p>Select a cleaned Excel EDL or connect a file from Google Drive.</p>
-    <label for="edlFile">Cleaned EDL Excel workbook</label><input id="edlFile" type="file" accept=".xlsx,.xls,.xlsm">
+    <p>Select the cleaned EDL from Google Drive.</p>
     <fieldset>
-      <legend>Select from Google Drive</legend>
+    <legend>Select from Google Drive</legend>
       <label for="edlLink">Google Drive file link</label>
       <div class="cost-inline"><input id="edlLink" type="url" placeholder="Paste a Google Sheets or Drive file link"><button type="button" id="loadEdl">Select File</button></div>
     </fieldset>
@@ -45,6 +44,7 @@
       <div class="cost-inline"><input id="tapeLink" type="url" placeholder="Paste the show's Tracker link"><button type="button" id="loadTape">Connect</button></div>
     </fieldset>
     <p id="tapeLoaded" class="cost-file">Awaiting Archive Tracker</p>
+    <p id="genericFlagStatus" role="status" aria-live="polite"></p>
     <label for="cutType">Cut type <select id="cutType"><option>Rough Cut</option><option>Fine Cut</option><option>Locked Cut</option><option>Other</option></select></label>
     <label for="cutTypeOther" id="cutTypeOtherLabel" hidden>Other cut type <input id="cutTypeOther"></label>
     <fieldset><legend>Previous Legal Flags (optional)</legend><label for="legalLink">Google Sheets or Drive file link</label>
@@ -55,7 +55,7 @@
 
   <section class="card cost-card" data-step="2" aria-labelledby="legalReviewHeading" hidden>
     <h2 id="legalReviewHeading" tabindex="-1">Step 3 · Legal Source Review</h2>
-    <p>Review source-wide defaults and ARC-specific classifications and legal flags. Historical approvals and conflicting responses are shown with their notes.</p>
+    <p>Review each source’s name, classification, and Legal Flag. Expand individual clip reviews only when a clip needs a separate flag or historical review.</p>
     <div id="legalReviewCards" class="cost-stack"></div>
   </section>
 
@@ -133,6 +133,6 @@
 <script src="https://accounts.google.com/gsi/client" async></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script src="vendor-grid-config.js"></script>
-<script type="module" src="cost-legal.mjs?v=1.5"></script>
+<script type="module" src="cost-legal.mjs?v=1.6"></script>
 </body>
 </html>

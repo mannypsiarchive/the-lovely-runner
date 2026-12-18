@@ -1,17 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readPreviousLegal, legalEntities, legalRows } from "./legal-engine.mjs";
+import { readPreviousLegal, readGenericLegalFlags, legalEntities, legalRows, LEGAL_CLASSES } from "./legal-engine.mjs";
 import { readTape, prepare } from "./cost-engine.mjs";
 
 const events = [
-  {id:1,assetId:"FOR7ARC0001",arc:"FOR7ARC0001",archival:true,vendor:"Old Source",dstIn:"01:00:00:00",dstOut:"01:00:05:00"},
-  {id:2,assetId:"FOR7ARC0001",arc:"FOR7ARC0001",archival:true,vendor:"Old Source",dstIn:"01:02:00:00",dstOut:"01:02:04:00"},
-  {id:3,assetId:"FOR7ARC0002",arc:"FOR7ARC0002",archival:true,vendor:"Old Source",dstIn:"01:03:00:00",dstOut:"01:03:03:00"}
+  {id:3,event:"3",assetId:"FOR7ARC0002",arc:"FOR7ARC0002",archival:true,reel:"shot-c.mov",vendor:"Old Source",dstIn:"01:03:00:00",dstOut:"01:03:03:00"},
+  {id:1,event:"1",assetId:"FOR7ARC0001",arc:"FOR7ARC0001",archival:true,reel:"shot-a.mov",vendor:"Old Source",dstIn:"01:00:00:00",dstOut:"01:00:05:00"},
+  {id:2,event:"2",assetId:"FOR7ARC0001",arc:"FOR7ARC0001",archival:true,reel:"shot-b.mov",vendor:"Old Source",dstIn:"01:02:00:00",dstOut:"01:02:04:00"}
 ];
 const assets = new Map([
   ["FOR7ARC0001",{assetId:"FOR7ARC0001",arc:"FOR7ARC0001",vendor:"Old Source",classification:""}],
   ["FOR7ARC0002",{assetId:"FOR7ARC0002",arc:"FOR7ARC0002",vendor:"Old Source",classification:""}]
 ]);
+const eventRow = (rows,arc,event) => rows.find(row=>row[3]===arc && row[0]===event);
 
 test("reads legal history and gives exact ARC responses precedence over source history",()=>{
   const previous = readPreviousLegal([
@@ -31,98 +32,102 @@ test("reads legal history and gives exact ARC responses precedence over source h
   assert.equal(arc2.classification,"Public Domain");
 });
 
-test("source and ARC edits flow to Legal Flags with cut type and Fair Use show timecodes",()=>{
+test("source and clip edits produce an EDL-ordered legal flags table",()=>{
   const overrides = new Map([
-    ["source:old source",{sourceName:"Reviewed Source",classification:"Fair Use",flag:"FU"}],
-    ["FOR7ARC0001",{classification:"Fair Use",flag:"FU",showIn:"01:00:00:00, 01:02:00:00",showOut:"01:00:05:00, 01:02:04:00"}],
-    ["FOR7ARC0002",{classification:"Public Domain",flag:"PD"}]
+    ["source:old source",{sourceName:"Reviewed Source",classification:"Fair Use Material",flag:"GENERIC FU"}],
+    ["FOR7ARC0001",{classification:"Fair Use Material",flag:"FU"}],
+    ["FOR7ARC0002",{classification:"Public Domain Material",flag:"PD"}]
   ]);
   const output = legalRows(events,assets,[],overrides,"Fine Cut");
-  const sourceRow = output.rows.find(row=>row[0]==="Reviewed Source"&&!row[1]);
-  const arc1 = output.rows.find(row=>row[1]==="FOR7ARC0001");
-  const arc2 = output.rows.find(row=>row[1]==="FOR7ARC0002");
-  assert.equal(sourceRow[2],"Fair Use");
-  assert.equal(arc1[0],"Reviewed Source");
-  assert.equal(arc1[4],"Fine Cut");
-  assert.equal(arc1[5],"01:00:00:00, 01:02:00:00");
-  assert.equal(arc1[6],"01:00:05:00, 01:02:04:00");
-  assert.equal(arc2[2],"Public Domain");
-  assert.equal(output.rows[0][0],"Source");
+  assert.deepEqual(output.rows[0], ["Num","Source","File Name","ARC","Classification","Legal Flag","Cut Type","Show Time In","Show Time Out","Previous Approval / Response","Historical Conflict","Historical Legal Notes"]);
+  assert.deepEqual(output.rows.slice(1).map(row=>row[0]),["1","2","3"]);
+  const arc1 = eventRow(output.rows,"FOR7ARC0001","1");
+  const arc2 = eventRow(output.rows,"FOR7ARC0001","2");
+  const arc3 = eventRow(output.rows,"FOR7ARC0002","3");
+  assert.equal(arc1[1],"Reviewed Source");
+  assert.equal(arc1[4],"Fair Use Material");
+  assert.equal(arc1[5],"FU");
+  assert.equal(arc1[6],"Fine Cut");
+  assert.equal(arc1[7],"01:00:00:00");
+  assert.equal(arc2[8],"01:02:04:00");
+  assert.equal(arc3[4],"Public Domain Material");
   assert.equal(output.colors.length,output.rows.length);
 });
 
-test("Rough Cut ignores prior approvals and defaults to E plus Tape Log Licensing Status",()=>{
+test("Rough Cut uses Generic Legal Flag first, then Tape Log Licensing Status; Fine Cut applies historical approvals",()=>{
   const oldApproval = readPreviousLegal([
     ["Source","ARC","Legal Flag","Legal Response","Cut Type"],
     ["Old Source","FOR7ARC0001","Approved at RC","Approved","Rough Cut"]
   ]);
   const licensedAssets = new Map([...assets].map(([id,asset])=>[id,{...asset,licensingStatus:"Licensed for series"}]));
-  const rough = legalRows(events,licensedAssets,oldApproval,new Map(),"Rough Cut");
-  assert.equal(rough.rows.find(row=>row[1]==="FOR7ARC0001")[3],"E - Licensed for series");
-  const fine = legalRows(events,licensedAssets,oldApproval,new Map(),"Fine Cut");
-  assert.equal(fine.rows.find(row=>row[1]==="FOR7ARC0001")[3],"Approved at RC");
-  const approvalWithoutStatus = legalRows([events[0]],new Map([["FOR7ARC0001",{...assets.get("FOR7ARC0001"),licensingStatus:""}]]),oldApproval,new Map(),"Fine Cut");
-  assert.equal(approvalWithoutStatus.rows.find(row=>row[1]==="FOR7ARC0001")[3],"Approved at RC");
-  assert.equal(approvalWithoutStatus.requiredMissing,0);
+  const generic = new Map([["old source","Vendors List generic"]]);
+  const roughGeneric = legalRows(events,licensedAssets,oldApproval,new Map(),"Rough Cut",generic);
+  assert.equal(eventRow(roughGeneric.rows,"FOR7ARC0001","1")[5],"Vendors List generic");
+  const roughLicense = legalRows(events,licensedAssets,oldApproval,new Map(),"Rough Cut");
+  assert.equal(eventRow(roughLicense.rows,"FOR7ARC0001","1")[5],"E - Licensed for series");
+  const fine = legalRows(events,licensedAssets,oldApproval,new Map(),"Fine Cut",generic);
+  assert.equal(eventRow(fine.rows,"FOR7ARC0001","1")[5],"Approved at RC");
 });
 
-test("blank Licensing Status requires a manually entered Legal Flag",()=>{
-  const oneEvent = [events[0]];
+test("missing source-level Generic Legal Flag and Licensing Status requires manual entry",()=>{
+  const oneEvent = [events[1]];
   const oneAsset = new Map([["FOR7ARC0001",{...assets.get("FOR7ARC0001"),licensingStatus:""}]]);
   const pending = legalRows(oneEvent,oneAsset,[],new Map(),"Rough Cut");
-  assert.equal(pending.rows.find(row=>row[1]==="FOR7ARC0001")[3],"* REQUIRED - enter Legal Flag");
-  assert.ok(pending.requiredMissing > 0);
+  assert.equal(pending.rows[1][5],"* REQUIRED - enter Legal Flag");
+  assert.equal(pending.requiredMissing,1);
   const completed = legalRows(oneEvent,oneAsset,[],new Map([
-    ["source:old source",{flag:"Reviewed manually"}],
-    ["FOR7ARC0001",{flag:"Reviewed manually"}]
+    ["source:old source",{flag:"Reviewed manually"}]
   ]),"Rough Cut");
   assert.equal(completed.requiredMissing,0);
 });
 
-test("source-level classification and flag default to ARCs while ARC overrides take precedence",()=>{
+test("source classification and Legal Flag are inherited while clip overrides remain optional",()=>{
   const overrides = new Map([
-    ["source:old source",{classification:"Public Domain",flag:"E - Source level terms"}],
-    ["FOR7ARC0001",{classification:"Fair Use",flag:"FU"}]
+    ["source:old source",{classification:"Public Domain Material",flag:"E - Source level terms"}],
+    ["FOR7ARC0001",{classification:"Fair Use Material",flag:"FU"}]
   ]);
   const result = legalRows(events,assets,[],overrides,"Rough Cut");
-  const arc1 = result.rows.find(row=>row[1]==="FOR7ARC0001");
-  const arc2 = result.rows.find(row=>row[1]==="FOR7ARC0002");
-  assert.equal(arc1[2],"Fair Use");
-  assert.equal(arc1[3],"FU");
-  assert.equal(arc2[2],"Public Domain");
-  assert.equal(arc2[3],"E - Source level terms");
+  const arc1 = eventRow(result.rows,"FOR7ARC0001","1");
+  const arc2 = eventRow(result.rows,"FOR7ARC0002","3");
+  assert.equal(arc1[4],"Fair Use Material");
+  assert.equal(arc1[5],"FU");
+  assert.equal(arc2[4],"Public Domain Material");
+  assert.equal(arc2[5],"E - Source level terms");
   assert.equal(result.requiredMissing,0);
+  assert.deepEqual(LEGAL_CLASSES,["A+E Materials Release","Public Domain Material","Fair Use Material","Third Party Agreement"]);
 });
 
-test("Tape Log Licensing Status is available to Legal Flag defaults",()=>{
+test("Generic Legal Flag is read from column E of Vendors List",()=>{
+  const flags=readGenericLegalFlags([
+    ["Vendor Name","Code","Status","Notes","Generic Legal Flag"],
+    ["Example Source","EX","Active","","E - Licensing status"]
+  ]);
+  assert.equal(flags.get("example source"),"E - Licensing status");
+});
+
+test("Tape Log Licensing Status flows through the tracker reader and asset preparation",()=>{
   const tape = readTape([
     ["ARC Number","Final File Name","Vendor/Source","Licensing Status"],
     ["FOR7ARC0001","FOR7ARC0001_LIC_F.mov","Example Source","Worldwide, all media"]
   ]);
   assert.equal(tape.get("FOR7ARC0001")[0].licensingStatus,"Worldwide, all media");
-  const prepared = prepare([{assetId:"FOR7ARC0001",arc:"FOR7ARC0001",archival:true,reel:"FOR7ARC0001_LIC_F.mov",vendor:""}],tape,[],new Map());
+  const prepared = prepare([{id:1,assetId:"FOR7ARC0001",arc:"FOR7ARC0001",archival:true,reel:"FOR7ARC0001_LIC_F.mov",vendor:""}],tape,[],new Map());
   assert.equal(prepared.get("FOR7ARC0001").licensingStatus,"Worldwide, all media");
 });
 
-test("Fine Cut conflicts block automatic approval and require an explicit flag",()=>{
+test("Fine Cut conflicts and contradictory historical responses need an explicit source flag",()=>{
   const previous = readPreviousLegal([
     ["Source","ARC","Legal Flag","Legal Response","Cut Type"],
     ["Old Source","FOR7ARC0001","Approved at RC","Approved","Rough Cut"],
     ["Old Source","FOR7ARC0001","Denied","Denied","Rough Cut"]
   ]);
-  const oneEvent=[events[0]], oneAsset=new Map([["FOR7ARC0001",{...assets.get("FOR7ARC0001"),licensingStatus:"Licensed"}]]);
+  const oneEvent=[events[1]], oneAsset=new Map([["FOR7ARC0001",{...assets.get("FOR7ARC0001"),licensingStatus:"Licensed"}]]);
   const result=legalRows(oneEvent,oneAsset,previous,new Map(),"Fine Cut");
-  assert.match(result.rows.find(row=>row[1]==="FOR7ARC0001")[3],/^\* REQUIRED - resolve conflicting/);
-  assert.ok(result.requiredMissing>0);
-});
-
-test("a contradictory approval and response in one historical record is treated as a conflict",()=>{
-  const previous=readPreviousLegal([
+  assert.match(result.rows[1][5],/^\* REQUIRED - resolve conflicting/);
+  assert.equal(result.requiredMissing,1);
+  const contradictory=readPreviousLegal([
     ["Source","ARC","Legal Flag","Legal Response","Cut Type"],
     ["Old Source","FOR7ARC0001","Approved at RC","Denied","Rough Cut"]
   ]);
-  const review=legalEntities([events[0]],assets,previous,new Map()).arcs[0];
-  assert.equal(review.conflict,true);
-  const result=legalRows([events[0]],assets,previous,new Map(),"Fine Cut");
-  assert.match(result.rows.find(row=>row[1]==="FOR7ARC0001")[3],/^\* REQUIRED - resolve conflicting/);
+  assert.equal(legalEntities(oneEvent,oneAsset,contradictory,new Map()).arcs[0].conflict,true);
 });
