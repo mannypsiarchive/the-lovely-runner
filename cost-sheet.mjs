@@ -8,11 +8,17 @@ const quantityLabel = new Intl.NumberFormat("en-US", {maximumFractionDigits:4});
 const total = (sources, field) => sources.reduce((sum, item) => sum + item[field], 0);
 export const vendorReportTitle = "VENDOR REPORT";
 
-function reportSourceName(name, classification) {
+export function costSourceLabel(name, classification) {
   const source = String(name || "").replace(/^(?:Fair Use|Public Domain)\s*-\s*/i, "");
   if (classification === "Fair Use") return "Fair Use - " + source;
   if (classification === "Public Domain") return "Public Domain - " + source;
   return source;
+}
+
+export function noCostVendorTerms(terms, classifications) {
+  const classes = [...new Set(classifications.filter(Boolean))];
+  if (!classes.length || !classes.every(value => value === "Fair Use" || value === "Public Domain")) return terms;
+  return {...terms,footageType:"No Cost",footageRate:0,stillType:"No Cost",stillRate:0};
 }
 
 function rowColor(row, asset) {
@@ -65,7 +71,7 @@ export function reportTabs(result) {
     const media = ({Footage:"F", Still:"S"})[asset?.media] || "";
     const rate = asset && row.rate !== null && row.rate !== undefined ? row.rate : "";
     const billing = row.basis === "Per Second";
-    const values = [row.event,row.reel,asset ? reportSourceName(asset.vendor,asset.classification) : (row.asset?.skip ? "Non-Archival" : row.category),
+    const values = [row.event,row.reel,asset ? costSourceLabel(asset.vendor,asset.classification) : (row.asset?.skip ? "Non-Archival" : row.category),
       media,reportTrack(row.track),row.srcIn,row.srcOut,row.dstIn,row.dstOut,row.duration,
       asset?.original || "",asset ? row.basis : "",billing ? row.seconds : "",rate,row.cost];
     const color = rowColor(row,asset);
@@ -93,7 +99,7 @@ export function reportTabs(result) {
     const [quantity,price] = summarizeBilling(byVendor.get(key(item.name))?.rows || []);
     const classes = vendorClasses.get(key(item.name)) || new Set();
     const displayClass = classes.size === 1 ? [...classes][0] : "";
-    summary.values.push([reportSourceName(item.name,displayClass),quantity,price,item.licensing,item.minimum,item.mastering,item.total,item.notes]);
+    summary.values.push([costSourceLabel(item.name,displayClass),quantity,price,item.licensing,item.minimum,item.mastering,item.total,item.notes]);
   }
   summary.sectionRows = new Set([summary.values.length]);
   summary.values.push(["Episode total","","",total(data,"licensing"),

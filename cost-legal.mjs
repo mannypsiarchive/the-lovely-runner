@@ -2,7 +2,7 @@ import {
   RATE_TYPES, CLASSES, clean, key, number, readEdl, readTape, readTrackerVendors,
   prepare, calculate, mediaPricing, resolveArc
 } from "./cost-engine.mjs?v=1.7";
-import { reportTabs, planCostTabs, vendorReportTitle } from "./cost-sheet.mjs?v=1.7";
+import { reportTabs, planCostTabs, vendorReportTitle, costSourceLabel, noCostVendorTerms } from "./cost-sheet.mjs?v=1.8";
 import { readPreviousLegal, readGenericLegalFlags, legalEntities, legalRows, defaultLegalFlag,
   LEGAL_CLASSES, legalClassification, costClassification, formatLegalSourceName } from "./legal-engine.mjs?v=1.7";
 
@@ -221,6 +221,7 @@ async function run(task, status) {
     await task();
     if (status.textContent === "Working…") status.textContent = "";
   } catch (error) {
+    console.error("Lovely Runner workflow action failed",error);
     status.classList.add("cost-warning");
     status.textContent = error.message || String(error);
   } finally {
@@ -364,7 +365,7 @@ function vendorForm(asset, media, terms) {
   const hints = state.result.missing.filter(issue => issue.vendor === asset.vendor).map(issue => issue.reason);
   const inherited = hasStill && mediaPricing(terms, "Still").inherited;
   return '<details class="cost-item"' + (state.openVendors?.has(asset.vendorId) || hints.length ? " open" : "") + '><summary>' +
-    esc(asset.vendor) + ' <small>· ' + ([hasFootage && "Footage", hasStill && "Stills"].filter(Boolean).join(" and ") || "Media type pending") +
+    esc(costSourceLabel(asset.vendor,asset.classification)) + ' <small>· ' + ([hasFootage && "Footage", hasStill && "Stills"].filter(Boolean).join(" and ") || "Media type pending") +
     '</small></summary>' + alertList(hints) + '<form data-vendor="' + esc(asset.vendorId) +
     '" data-inherited-still="' + Boolean(inherited) + '">' +
     '<div class="cost-fields">' +
@@ -427,14 +428,18 @@ function renderVendors() {
     if (!row.archival || !row.asset.vendorId) continue;
     const asset = row.asset;
     if (!cards.has(asset.vendorId)) cards.set(asset.vendorId, {
-      asset, media:new Set(), terms:state.settings.get(asset.vendorId) || asset.grid || {}
+      asset, media:new Set(), classifications:new Set(), terms:state.settings.get(asset.vendorId) || asset.grid || {}
     });
     if (asset.media) cards.get(asset.vendorId).media.add(asset.media);
+    if (asset.classification) cards.get(asset.vendorId).classifications.add(asset.classification);
   }
   state.vendorCards = cards;
   $("estimate").textContent = (state.result.missing.length ? "Provisional " : "Estimated total ") + money.format(state.result.total);
   $("vendorCards").innerHTML = [...cards.values()].sort((a,b) => a.asset.vendor.localeCompare(b.asset.vendor))
-    .map(({asset,media,terms}) => vendorForm(asset,media,terms)).join("") || "<p>No vendors identified yet.</p>";
+    .map(({asset,media,terms,classifications}) => {
+      const reviewedTerms = state.settings.has(asset.vendorId) ? terms : noCostVendorTerms(terms,[...classifications]);
+      return vendorForm(asset,media,reviewedTerms);
+    }).join("") || "<p>No vendors identified yet.</p>";
   $("vendorCards").querySelectorAll("form").forEach(form => updateVendorControls(form));
 }
 
@@ -688,6 +693,7 @@ async function createLegalOutput() {
   if (legal.requiredMissing) throw Error(legal.requiredMissing + " Legal Flag field(s) still need an entry (marked *).");
   const columns = legal.rows[0].length;
   const finalColumn = String.fromCharCode(64 + columns);
+  $("legalExportStatus").textContent = state.output ? "Updating the Legal Flags Google Sheet…" : "Creating the Legal Flags Google Sheet…";
   const token = await authorize(scopes.write);
   const title = (state.edl.name || "Episode") + " - Legal Flags";
   let id = state.output?.id, sheetId = state.output?.sheetId, outputName = state.output?.name;
@@ -697,6 +703,10 @@ async function createLegalOutput() {
     })).json();
     id = created.spreadsheetId; sheetId = created.sheets?.[0]?.properties?.sheetId; outputName = created.properties?.title || title;
     if (!id || sheetId === undefined) throw Error("Google Sheets did not return the new Legal Flags sheet.");
+    state.output = {id,name:outputName,sheetId};
+    $("legalSheetLink").href = "https://docs.google.com/spreadsheets/d/" + id + "/edit#gid=" + sheetId;
+    $("legalSheetLink").hidden = false;
+    $("generateLegal").textContent = "Retry Legal Flags Sheet Write";
   } else {
     await googleFetch(sheets + "/" + id + "/values:batchClear",token,{ranges:["'LEGAL FLAGS'!A:" + finalColumn]});
   }
@@ -722,7 +732,9 @@ async function createLegalOutput() {
   requests.push(...[70,300,260,140,140,240,320,220].map((pixelSize,index)=>({
     updateDimensionProperties:{range:{sheetId,dimension:"COLUMNS",startIndex:index,endIndex:index+1},properties:{pixelSize},fields:"pixelSize"}
   })));
-  await googleFetch(sheets + "/" + id + ":batchUpdate",token,{requests});
+  await sendBatchRequests(sheets + "/" + id + ":batchUpdate",token,requests,(done,total)=>{
+    $("legalExportStatus").textContent = "Writing Legal Flags formatting and source links (" + done + "/" + total + ")…";
+  });
   state.output = {id,name:outputName,sheetId};
   state.legalDirty = false;
   $("legalSheetLink").href = "https://docs.google.com/spreadsheets/d/" + id + "/edit#gid=" + sheetId;
@@ -771,6 +783,7 @@ function canExport() {
 
 function updateExportButton() {
   $("exportReport").disabled = state.busy || !canExport();
+  $("exportReport").title = canExport() ? "" : "Complete the items listed below before writing the cost tabs.";
 }
 
 function renderReport() {
@@ -783,6 +796,9 @@ function renderReport() {
       (unique.length > 4 ? '<li>' + (unique.length - 4) + ' more in this step</li>' : "") +
       '</ul><button type="button" data-review-step="' + step + '">Go to ' + esc(label) + '</button></div>';
   }).join("");
+  if (!state.busy && !canExport()) {
+    $("exportStatus").textContent = "Cost tabs are not ready to write yet. Resolve the review items listed below; the export button will enable when they are complete.";
+  }
   $("reportContents").hidden = !state.result;
   const destination = state.output ? "Cost tabs will be appended to the new Legal Flags Google Sheet: " + state.output.name + "." :
     "Create Legal Flags first; Cost Tracker and Cost by Source will be appended to that same new Google Sheet.";
@@ -910,25 +926,33 @@ async function writeCostTabs(id,result,token) {
   const workbook = await (await googleFetch(workbookUrl + "?fields=" + encodeURIComponent(fields),token)).json();
   const {summaryId,requests} = planCostTabs(workbook.sheets || [],result);
   const destination = workbookUrl + ":batchUpdate";
-  const encoder = new TextEncoder();
+  await sendBatchRequests(destination,token,requests,(done,total)=>{
+    $("exportStatus").textContent = "Writing cost tabs to Google Sheets (" + done + "/" + total + ")…";
+  });
+  return summaryId;
+}
+
+async function sendBatchRequests(destination,token,requests,onProgress=()=>{}) {
+  const encoder = new TextEncoder(), batches = [];
   let batch = [], bytes = 0;
   for (const request of requests) {
     const size = encoder.encode(JSON.stringify(request)).length + 1;
-    if (batch.length && bytes + size > 1700000) {
-      await googleFetch(destination,token,{requests:batch});
-      batch = [];
-      bytes = 0;
+    if (batch.length && bytes + size > 1500000) {
+      batches.push(batch); batch = []; bytes = 0;
     }
-    batch.push(request);
-    bytes += size;
+    batch.push(request); bytes += size;
   }
-  if (batch.length) await googleFetch(destination,token,{requests:batch});
-  return summaryId;
+  if (batch.length) batches.push(batch);
+  for (let index=0; index<batches.length; index++) {
+    await googleFetch(destination,token,{requests:batches[index]});
+    onProgress(index+1,batches.length);
+  }
 }
 
 $("exportReport").addEventListener("click",()=>run(async()=>{
   if (!canExport()) throw Error("Create Legal Flags and complete the pending cost reviews before exporting.");
   const perSecond = state.result.rows.some(row=>row.archival && row.basis === "Per Second");
+  $("exportStatus").textContent = "Preparing cost tabs for the Legal Flags Google Sheet…";
   const token = await authorize(scopes.write);
   $("exportStatus").textContent = "Appending cost tabs to the Legal Flags Google Sheet…";
   const summaryId = await writeCostTabs(state.output.id,state.result,token);

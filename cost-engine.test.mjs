@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { CLASSES, COLORS, arcOf, calculate, fpsFrom, frames, key, prepare, readEdl, readTape, readVendors, readTrackerVendors, resolveArc } from "./cost-engine.mjs";
-import { reportTabs, sheetRequests, planCostTabs } from "./cost-sheet.mjs";
+import { reportTabs, sheetRequests, planCostTabs, costSourceLabel, noCostVendorTerms } from "./cost-sheet.mjs";
 
 const EDL = ["Num","Reel","Type","Tracks","Src In","Src Out","Dst In","Dst Out","Src Dur"];
 const TAPE = ["ARC","Final File Name","Vendor/Source","Source File Name","STILL(S)/FTG(F)","Archival Class","Pond5 Cost"];
@@ -256,6 +256,15 @@ test("Tape Log source links are read from column O, including HYPERLINK formulas
   assert.equal(readTape([header,row],formula).get("ARC1")[0].sourceLink,"https://example.com/source");
   row[14]="https://example.com/plain";
   assert.equal(readTape([header,row]).get("ARC1")[0].sourceLink,"https://example.com/plain");
+});
+
+test("reviewed Fair Use and Public Domain sources are labeled and default to No Cost",()=>{
+  assert.equal(costSourceLabel("IMDb","Fair Use"),"Fair Use - IMDb");
+  assert.equal(costSourceLabel("Public Domain - NARA","Public Domain"),"Public Domain - NARA");
+  assert.deepEqual(noCostVendorTerms({footageType:"Per Second",footageRate:120},["Fair Use"]),
+    {footageType:"No Cost",footageRate:0,stillType:"No Cost",stillRate:0});
+  const regular={footageType:"Per Second",footageRate:120};
+  assert.equal(noCostVendorTerms(regular,["Licensable Archival"]),regular);
 });
 
 
