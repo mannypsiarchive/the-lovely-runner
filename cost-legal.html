@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Cost Report and Legal Flag Generator · The Lovely Runner</title>
   <link rel="stylesheet" href="style.css">
-  <link rel="stylesheet" href="cost-legal.css?v=1.4">
+  <link rel="stylesheet" href="cost-legal.css?v=1.5">
 </head>
 <body>
 <main class="app-shell cost-shell">
@@ -13,19 +13,20 @@
   <header class="hero">
     <div>
       <div class="eyebrow">ARCHIVAL WORKFLOW SUITE</div>
-      <h1>Cost Report and Legal Flag Generator <span class="version-tag">1.4</span></h1>
+      <h1>Cost Report and Legal Flag Generator <span class="version-tag">1.5</span></h1>
       <p>Estimate episode archival costs from your cleaned EDL and Archive Tracker.</p>
     </div>
   </header>
   <nav aria-label="Cost tracking steps">
     <ol class="cost-steps" id="costSteps">
-      <li>Cleaned EDL</li><li>Archive Tracker</li><li>Vendor Review</li>
-      <li>Unresolved Assets</li><li>Final EDL Spot Check</li><li>Cost Report</li>
+      <li>Cleaned EDL</li><li>Archive Tracker</li><li>Legal Review</li><li>Legal Flags</li>
+      <li>Vendor Review</li><li>Unresolved Assets</li><li>Final EDL Spot Check</li><li>Cost Report</li>
     </ol>
   </nav>
   <section class="card cost-card" data-step="0" aria-labelledby="edlHeading">
     <h2 id="edlHeading" tabindex="-1">Step 1 · Cleaned EDL</h2>
-    <p>Paste the Google Drive link to your cleaned EDL.</p>
+    <p>Select a cleaned Excel EDL or connect a file from Google Drive.</p>
+    <label for="edlFile">Cleaned EDL Excel workbook</label><input id="edlFile" type="file" accept=".xlsx,.xls,.xlsm">
     <fieldset>
       <legend>Select from Google Drive</legend>
       <label for="edlLink">Google Drive file link</label>
@@ -37,34 +38,56 @@
 
   <section class="card cost-card" data-step="1" aria-labelledby="trackerHeading" hidden>
     <h2 id="trackerHeading" tabindex="-1">Step 2 · Archive Tracker</h2>
-    <p>Paste the show’s Archive Tracker Google Sheets link. We’ll use its Tape Log and Vendor Info and Rates tabs.</p>
+    <p>Connect the show’s Archive Tracker and set the cut type. Previous Legal Flags are read-only and optional.</p>
     <fieldset>
       <legend>Connect to Google Sheets</legend>
       <label for="tapeLink">Archive Tracker link</label>
       <div class="cost-inline"><input id="tapeLink" type="url" placeholder="Paste the show's Tracker link"><button type="button" id="loadTape">Connect</button></div>
     </fieldset>
     <p id="tapeLoaded" class="cost-file">Awaiting Archive Tracker</p>
+    <label for="cutType">Cut type <select id="cutType"><option>Rough Cut</option><option>Fine Cut</option><option>Locked Cut</option><option>Other</option></select></label>
+    <label for="cutTypeOther" id="cutTypeOtherLabel" hidden>Other cut type <input id="cutTypeOther"></label>
+    <fieldset><legend>Previous Legal Flags (optional)</legend><label for="legalLink">Google Sheets or Drive file link</label>
+      <div class="cost-inline"><input id="legalLink" type="url" placeholder="Paste previous Legal Flags link"><button type="button" id="loadLegal">Connect</button></div>
+      <p id="legalLoaded" class="cost-file">No previous Legal Flags connected</p><p id="legalStatus" role="status" aria-live="polite"></p></fieldset>
     <p id="tapeStatus" role="status" aria-live="polite"></p>
   </section>
 
-  <section class="card cost-card" data-step="2" aria-labelledby="vendorHeading" hidden>
+  <section class="card cost-card" data-step="2" aria-labelledby="legalReviewHeading" hidden>
+    <h2 id="legalReviewHeading" tabindex="-1">Step 3 · Legal Source Review</h2>
+    <p>Review source-wide defaults and ARC-specific classifications and legal flags. Historical approvals and conflicting responses are shown with their notes.</p>
+    <div id="legalReviewCards" class="cost-stack"></div>
+  </section>
+
+  <section class="card cost-card" data-step="3" aria-labelledby="legalFlagsHeading" hidden>
+    <h2 id="legalFlagsHeading" tabindex="-1">Step 4 · Generate Legal Flags</h2>
+    <p>The output is a new Google Sheet. The cleaned EDL, Archive Tracker, and previous Legal Flags remain unchanged.</p>
+    <div id="legalPreview" class="cost-table"></div>
+    <div class="cost-actions"><button type="button" id="generateLegal">Create Legal Flags Google Sheet</button>
+      <a id="legalSheetLink" hidden target="_blank" rel="noopener">Open Legal Flags ↗</a>
+      <button type="button" id="continueCost" hidden>Continue to Cost Review</button>
+      <button type="button" id="finishLegal" hidden>Finish</button></div>
+    <p id="legalExportStatus" role="status" aria-live="polite"></p>
+  </section>
+
+  <section class="card cost-card" data-step="4" aria-labelledby="vendorHeading" hidden>
     <div class="cost-section-heading">
-      <h2 id="vendorHeading" tabindex="-1">Step 3 · Vendor Review</h2><output id="estimate"></output>
+    <h2 id="vendorHeading" tabindex="-1">Step 5 · Vendor Review</h2><output id="estimate"></output>
     </div>
     <p>Check the Tracker rates for the media used in this episode. Changes here apply to this report.</p>
     <div id="vendorCards" class="cost-stack"></div>
   </section>
 
-  <section class="card cost-card" data-step="3" aria-labelledby="assetHeading" hidden>
-    <h2 id="assetHeading" tabindex="-1">Step 4 · Unresolved Assets</h2>
+  <section class="card cost-card" data-step="5" aria-labelledby="assetHeading" hidden>
+    <h2 id="assetHeading" tabindex="-1">Step 6 · Unresolved Assets</h2>
     <p>Enter the ARC digits and vendor for an unresolved clip, or mark it as non-archival.</p>
     <datalist id="vendorNames"></datalist>
     <div id="assetCards" class="cost-stack"></div>
   </section>
 
-  <section class="card cost-card" data-step="4" aria-labelledby="spotHeading" hidden>
+  <section class="card cost-card" data-step="6" aria-labelledby="spotHeading" hidden>
     <div class="cost-section-heading">
-      <h2 id="spotHeading" tabindex="-1">Step 5 · Final EDL Spot Check</h2>
+      <h2 id="spotHeading" tabindex="-1">Step 7 · Final EDL Spot Check</h2>
       <label for="sequenceFps">Sequence frame rate
         <select id="sequenceFps"><option value="">Auto</option><option>24</option><option>30</option><option>60</option></select>
       </label>
@@ -75,8 +98,8 @@
     <details id="excludedDetails" hidden><summary>Excluded events</summary><div id="excludedEvents" class="cost-stack"></div></details>
   </section>
 
-  <section class="card cost-card" data-step="5" aria-labelledby="reportHeading" hidden>
-    <h2 id="reportHeading" tabindex="-1">Step 6 · Cost Report</h2>
+  <section class="card cost-card" data-step="7" aria-labelledby="reportHeading" hidden>
+    <h2 id="reportHeading" tabindex="-1">Step 8 · Cost Report</h2>
     <p id="reportReview"></p>
     <div id="reportContents" hidden>
       <h3>Cost by Source</h3>
@@ -89,7 +112,7 @@
       </details>
     </div>
     <div class="cost-actions">
-      <button type="button" id="exportReport" aria-describedby="exportBlockers exportStatus">Add Cost Tabs to EDL</button>
+      <button type="button" id="exportReport" aria-describedby="exportBlockers exportStatus">Add Cost Tabs to Legal Flags Sheet</button>
       <a id="reportLink" hidden target="_blank" rel="noopener">Open Cost by Source ↗</a>
     </div>
     <div id="exportBlockers"></div>
@@ -110,6 +133,6 @@
 <script src="https://accounts.google.com/gsi/client" async></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script src="vendor-grid-config.js"></script>
-<script type="module" src="cost-legal.mjs?v=1.4"></script>
+<script type="module" src="cost-legal.mjs?v=1.5"></script>
 </body>
 </html>

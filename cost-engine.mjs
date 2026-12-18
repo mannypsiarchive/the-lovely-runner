@@ -83,6 +83,7 @@ export function readTape(values) {
     vendor: ["Vendor/Source", "Vendor Name", "Vendor", "Source"], code: ["Vendor Code"],
     media: ["STILL(S)/FTG(F)", "Still/Footage", "Media Type", "Still or Footage"],
     classification: ["Archival Class", "Clearance Classification", "Clearance"],
+    licensingStatus: ["Licensing Status", "License Status", "Licensing", "Rights Status"],
     custom: ["Custom Cost", "Asset Cost", "Individual Cost", "Pond5 Cost"]
   }, ["finalName", "vendor"], "The Tape Log");
   return groups(rows.map(row => ({
@@ -90,6 +91,7 @@ export function readTape(values) {
     media: /^(f|ftg|video|footage|audio)$/i.test(row.media) ? "Footage" :
       /^(s|still|stills|photo|image)$/i.test(row.media) ? "Still" : "",
     classification: clearance(row.classification),
+    licensingStatus: row.licensingStatus,
     custom: number(row.custom)
   })).filter(row => row.arc), row => row.arc);
 }
@@ -187,7 +189,7 @@ function tapeValue(rows, prop, normalize = key) {
   return values.size > 1 ? "" : values.values().next().value ?? "";
 }
 
-const hasTapeDetails = row => row.vendor || row.original || row.media || row.classification;
+const hasTapeDetails = row => row.vendor || row.original || row.media || row.classification || row.licensingStatus;
 
 export function resolveArc(input, current, tape, vendor) {
   const value = clean(input).toUpperCase();
@@ -234,6 +236,7 @@ export function prepare(events, tape, grid, corrections) {
       media: correction.media ?? (tapeValue(matches, "media") || reel.media || ""),
       classification: correction.classification ?? (tapeValue(matches, "classification") ||
         clearance(uses[0].category) || reel.classification || ""),
+      licensingStatus: tapeValue(matches,"licensingStatus"),
       original: correction.original ?? tapeValue(matches, "original", filenameKey),
       custom: correction.custom ?? tapeValue(matches, "custom", value => value),
       customConflict: correction.custom === undefined && new Set(matches.map(row => row.custom).filter(value => value !== null)).size > 1,

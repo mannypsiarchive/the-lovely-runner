@@ -1,8 +1,9 @@
 import {
   RATE_TYPES, CLASSES, clean, key, number, readEdl, readTape, readTrackerVendors,
   prepare, calculate, mediaPricing, resolveArc
-} from "./cost-engine.mjs?v=1.4";
-import { reportTabs, planCostTabs, vendorReportTitle } from "./cost-sheet.mjs?v=1.4";
+} from "./cost-engine.mjs?v=1.5";
+import { reportTabs, planCostTabs, vendorReportTitle } from "./cost-sheet.mjs?v=1.5";
+import { readPreviousLegal, legalEntities, legalRows, defaultLegalFlag } from "./legal-engine.mjs?v=1.5";
 
 const $ = id => document.getElementById(id);
 const esc = input => String(input ?? "").replace(/[&<>"']/g, c => ({
@@ -11,7 +12,7 @@ const esc = input => String(input ?? "").replace(/[&<>"']/g, c => ({
 const money = new Intl.NumberFormat("en-US", {style:"currency", currency:"USD"});
 const rateMoney = new Intl.NumberFormat("en-US", {style:"currency", currency:"USD", maximumFractionDigits:6});
 const state = {
-  step:0, events:null, tape:null, grid:[], settings:new Map(), corrections:new Map(),
+  step:0, events:null, tape:null, grid:[], previousLegal:[], previousLegalExternal:false, legalOverrides:new Map(), legalDirty:false, output:null, settings:new Map(), corrections:new Map(),
   adjustments:new Map(), excluded:new Set(), overlapDecisions:new Map(), assetId:"",
   overlapId:"", tokens:new Map(), appliedVendors:new Set()
 };
@@ -21,8 +22,7 @@ const drive = "https://www.googleapis.com/drive/v3/files";
 const scopes = {
   read:"https://www.googleapis.com/auth/spreadsheets.readonly",
   write:"https://www.googleapis.com/auth/spreadsheets",
-  drive:"https://www.googleapis.com/auth/drive.readonly",
-  create:"https://www.googleapis.com/auth/drive.file"
+  drive:"https://www.googleapis.com/auth/drive.readonly"
 };
 const panels = [...document.querySelectorAll("[data-step]")];
 const trackerTab = "Vendor Info and Rates";
@@ -130,6 +130,16 @@ function findTab(book, names) {
   return names.map(name => book.tabs.find(tab => key(tab) === key(name))).find(Boolean);
 }
 
+function resetLegalOutput() {
+  state.output = null;
+  state.legalDirty = false;
+  $("legalSheetLink").hidden = true;
+  $("continueCost").hidden = true;
+  $("finishLegal").hidden = true;
+  $("generateLegal").textContent = "Create Legal Flags Google Sheet";
+  $("legalExportStatus").textContent = "";
+}
+
 async function loadBook(kind, book) {
   if (kind === "edl") {
     const target = findTab(book, ["EDL - Cleaned", "Cleaned EDL", "EDL - COST TRACKER", "COST TRACKER"])
@@ -137,9 +147,19 @@ async function loadBook(kind, book) {
     if (!target) throw Error("Could not find the EDL - Cleaned tab.");
     state.events = readEdl(await book.read(target));
     state.edl = {id:book.id, blob:book.blob, name:book.name, tabs:book.tabs};
+    resetLegalOutput();
+    state.legalOverrides.clear();
+    state.previousLegal = [];
+    state.previousLegalExternal = false;
+    $("legalLoaded").textContent = "No previous Legal Flags connected";
+    state.tape = null; state.grid = [];
+    state.settings.clear(); state.corrections.clear(); state.excluded.clear(); state.adjustments.clear(); state.overlapDecisions.clear();
+    state.result = null; state.assets = new Map(); state.costAssets = new Map(); state.step = 0;
+    $("tapeLoaded").textContent = "Awaiting Archive Tracker";
     $("edlLoaded").textContent = book.name + " · " + state.events.length + (state.events.length === 1 ? " event" : " events");
     $("sequenceFps").value = "";
   } else {
+    resetLegalOutput();
     const tapeTab = findTab(book, ["Tape Log"]);
     const vendorTab = findTab(book, [trackerTab]);
     if (!tapeTab || !vendorTab) throw Error("The Archive Tracker needs both Tape Log and Vendor Info and Rates tabs.");
@@ -152,19 +172,29 @@ async function loadBook(kind, book) {
     state.grid = grid;
     $("tapeLoaded").textContent = book.name + " · Tape Log and Vendor Info and Rates connected";
     $("vendorNames").innerHTML = grid.map(row => '<option value="' + esc(row.name) + '"></option>').join("");
+    const legalTab = findTab(book,["LEGAL FLAGS","Legal Flags"]);
+    if (legalTab && !state.previousLegalExternal) {
+      try {
+        state.previousLegal = readPreviousLegal(await book.read(legalTab));
+        state.previousLegalExternal = false;
+        $("legalLoaded").textContent = book.name + " · " + state.previousLegal.length + " historical records loaded (read-only)";
+        $("legalStatus").textContent = "";
+      } catch (error) {
+        state.previousLegal = [];
+        $("legalLoaded").textContent = "No previous Legal Flags connected";
+        $("legalStatus").textContent = "The tracker’s LEGAL FLAGS tab could not be read: " + error.message;
+      }
+    } else if (!state.previousLegalExternal) {
+      state.previousLegal = [];
+      $("legalLoaded").textContent = "No previous Legal Flags connected";
+    }
   }
-  state.settings.clear();
-  state.appliedVendors.clear();
-  state.corrections.clear();
-  state.excluded.clear();
-  state.adjustments.clear();
-  state.overlapDecisions.clear();
-  state.overlapId = "";
-  state.assetId = "";
-  state.assetPosition = 0;
-  state.overlapPosition = 0;
-  state.undoArchival = null;
-  state.openVendors = null;
+  if (kind === "tape") {
+    state.settings.clear(); state.appliedVendors.clear(); state.corrections.clear();
+    state.excluded.clear(); state.adjustments.clear(); state.overlapDecisions.clear();
+    state.overlapId = ""; state.assetId = ""; state.assetPosition = 0; state.overlapPosition = 0;
+    state.undoArchival = null; state.openVendors = null;
+  }
   stepMessage("");
   refresh();
 }
@@ -187,7 +217,7 @@ async function run(task, status) {
     state.busy = false;
     controls.forEach(control => { control.disabled = false; });
     updateNav();
-    if (state.step === 5) updateExportButton();
+  if (state.step === 7) updateExportButton();
   }
 }
 
@@ -196,12 +226,33 @@ $("loadEdl").addEventListener("click",()=>run(async()=>{
   const token = await authorize(file.native ? scopes.read : scopes.drive + " " + scopes.read);
   await loadBook("edl",file.native ? await sheetsWorkbook(file.id,token) : await driveWorkbook(file,token));
 },$("edlStatus")));
+$("edlFile").addEventListener("change",()=>run(async()=>{
+  const file = $("edlFile").files[0];
+  if (!file) return;
+  if (!/\.(xlsx|xlsm|xls)$/i.test(file.name)) throw Error("Choose an Excel workbook (.xlsx, .xls, or .xlsm).");
+  await loadBook("edl",await excelWorkbook(file,file.name));
+},$("edlStatus")));
 $("loadTape").addEventListener("click",()=>run(async()=>{
   const file = googleFile($("tapeLink").value);
   if (!file.native) throw Error("Paste the Archive Tracker’s Google Sheets link.");
   const token = await authorize(scopes.read);
   await loadBook("tape",await sheetsWorkbook(file.id,token));
 },$("tapeStatus")));
+$("loadLegal").addEventListener("click",()=>run(async()=>{
+  const file = googleFile($("legalLink").value);
+  const token = await authorize(file.native ? scopes.read : scopes.drive + " " + scopes.read);
+  const book = file.native ? await sheetsWorkbook(file.id,token) : await driveWorkbook(file,token);
+  const tab = findTab(book,["LEGAL FLAGS","Legal Flags","Legal Flag","Legal Review"])
+    || (book.tabs.length === 1 ? book.tabs[0] : "");
+  if (!tab) throw Error("Choose a workbook with a LEGAL FLAGS tab, or a single-tab Legal Flags workbook.");
+  state.previousLegal = readPreviousLegal(await book.read(tab));
+  state.previousLegalExternal = true;
+  if (state.output) state.legalDirty = true;
+  $("legalLoaded").textContent = book.name + " · " + state.previousLegal.length + " historical records loaded (read-only)";
+  refresh();
+},$("legalStatus")));
+$("cutType").addEventListener("change",()=>{$("cutTypeOtherLabel").hidden=$("cutType").value!=="Other"; state.legalDirty=true; updateLegalPreview();});
+$("cutTypeOther").addEventListener("input",()=>{state.legalDirty=true;updateLegalPreview();});
 
 function field(label, name, value, choices, attributes = "") {
   const control = choices
@@ -210,6 +261,64 @@ function field(label, name, value, choices, attributes = "") {
     : '<input name="' + name + '" value="' + esc(value) + '" ' + attributes + '>';
   return '<label><span>' + esc(label) + '</span>' + control + '</label>';
 }
+
+function renderLegalReview() {
+  if (!state.events || !state.tape) { $("legalReviewCards").textContent = waitForInputs; return; }
+  const {sources,arcs} = legalEntities(state.events,state.assets,state.previousLegal,state.legalOverrides);
+  const select = (name,value) => '<select data-legal-prop="' + name + '"><option value="">Choose…</option>' +
+    CLASSES.map(item=>'<option' + (item===value?' selected':'') + '>' + esc(item) + '</option>').join("") + '</select>';
+  const input = (name,value,placeholder="") => '<input data-legal-prop="' + name + '" value="' + esc(value) + '" placeholder="' + esc(placeholder) + '">';
+  const history = item => !item.history.length ? '<p><small>No matching previous approval found.</small></p>' :
+    '<details><summary>Previous legal history · ' + item.history.length + (item.conflict ? ' · CONFLICT' : '') + '</summary><ul>' +
+    item.history.map(row=>'<li>' + esc([row.flag,row.response,row.notes].filter(Boolean).join(' · ') || 'Historical record') +
+      (row.row ? ' <small>(row ' + row.row + ')</small>' : '') + '</li>').join('') + '</ul></details>';
+  const sourceCards = sources.map(source=>{
+    const id = 'source:' + source.id, saved = state.legalOverrides.get(id) || {};
+    const inferred = arcs.filter(arc=>arc.sourceId===source.id).map(arc=>arc.classification).find(Boolean) || '';
+    const legalDefault = defaultLegalFlag(source,currentCutType());
+    return '<details class="cost-item" open><summary>' + esc(source.source) + ' <small>· source-wide default · ' + source.assets.length + ' ARC(s)</small></summary>' +
+      history(source) + '<div class="cost-fields"><label><span>Reviewed Source Name</span>' + input('sourceName',saved.sourceName ?? source.source,'Source used in Cost Review') + '</label>' +
+      '<label><span>Source classification</span>' + select('classification',saved.classification || inferred) + '</label>' +
+      '<label><span>Source Legal Flag (optional)</span>' + input('flag',saved.flag ?? (legalDefault.required ? '' : legalDefault.value),'Optional source-level default') + '</label></div>' +
+      '<input type="hidden" data-legal-id="' + esc(id) + '"></details>';
+  }).join('');
+  const arcCards = arcs.map(arc=>{
+    const saved = state.legalOverrides.get(arc.id) || {}, sourceSaved = state.legalOverrides.get('source:' + arc.sourceId) || {};
+    const cls = saved.classification || sourceSaved.classification || arc.classification || '';
+    const legalDefault = defaultLegalFlag(arc,currentCutType());
+    const flag = saved.flag ?? (sourceSaved.flag || legalDefault.value || arc.flag || '');
+    const fu = cls === 'Fair Use' || /^(fu|fair use)$/i.test(flag);
+    return '<article class="cost-item"><p class="cost-item-title"><strong>' + esc(arc.arc || arc.id) + '</strong> · ' + esc(arc.source) +
+      ' <small>· ' + arc.events.length + ' use(s)</small></p>' + history(arc) + '<div class="cost-fields">' +
+      '<label><span>ARC classification</span>' + select('classification',cls) + '</label>' +
+      '<label><span>ARC Legal Flag' + (legalDefault.required && !sourceSaved.flag ? ' *' : '') + '</span>' + input('flag',flag,'E - licensing status, or approval flag') +
+      (legalDefault.required && !sourceSaved.flag ? '<small>' + esc(legalDefault.message) + '</small>' : '') + '</label>' +
+      '<label><span>Fair Use Show Time In' + (fu ? '' : ' (if applicable)') + '</span>' + input('showIn',saved.showIn ?? [...new Set(arc.events.map(row=>row.dstIn).filter(Boolean))].join(', ')) + '</label>' +
+      '<label><span>Fair Use Show Time Out' + (fu ? '' : ' (if applicable)') + '</span>' + input('showOut',saved.showOut ?? [...new Set(arc.events.map(row=>row.dstOut).filter(Boolean))].join(', ')) + '</label>' +
+      '<input type="hidden" data-legal-id="' + esc(arc.id) + '"></div></article>';
+  }).join('');
+  $("legalReviewCards").innerHTML = '<h3>Source-level review</h3>' + (sourceCards || '<p>No archival sources found.</p>') +
+    '<h3>Individual ARC review</h3>' + (arcCards || '<p>No archival ARC entries found.</p>');
+}
+
+function currentCutType() { return $("cutType").value === "Other" ? clean($("cutTypeOther").value) : $("cutType").value; }
+function updateLegalPreview() {
+  if (!state.events || !state.tape) return;
+  const legal = legalRows(state.events,state.assets,state.previousLegal,state.legalOverrides,currentCutType());
+  $("legalPreview").innerHTML = table(legal.rows,legal.colors);
+  $("generateLegal").disabled = state.busy || !legal.rows.length || !currentCutType() || legal.requiredMissing > 0;
+  if (legal.requiredMissing) $("legalExportStatus").textContent = legal.requiredMissing + " Legal Flag field(s) need an entry (marked *).";
+  else if (state.output && state.legalDirty) $("legalExportStatus").textContent = "Legal review changes are not yet saved. Update Legal Flags before continuing.";
+  else if (!state.busy) $("legalExportStatus").textContent = "";
+}
+$("legalReviewCards").addEventListener("input",event=>{
+  const control = event.target.closest('[data-legal-prop]');
+  const id = control?.closest('.cost-item')?.querySelector('[data-legal-id]')?.dataset.legalId;
+  if (!control || !id) return;
+  state.legalOverrides.set(id,{...(state.legalOverrides.get(id)||{}),[control.dataset.legalProp]:control.value});
+  state.legalDirty = true;
+  updateLegalPreview();
+});
 
 function check(label, name, value) {
   return '<label class="cost-check"><input name="' + name + '" type="checkbox"' + (value ? ' checked' : '') + '> ' + esc(label) + '</label>';
@@ -500,7 +609,7 @@ function renderSpot() {
     '</span><button type="button" data-restore="' + row.id + '">Restore</button></div>').join("");
 }
 
-const spot = panels[4];
+const spot = panels[6];
 spot.addEventListener("submit", event => {
   const id = event.target.dataset.timing;
   if (!id) return;
@@ -543,28 +652,90 @@ function table(values, colors, limit = Infinity, formats = {}, sectionRows = new
       }).join("") + '</tr>').join("") + '</tbody></table>';
 }
 
+function hexColor(hex) {
+  return Object.fromEntries(["red","green","blue"].map((name,index)=>[name,parseInt(hex.slice(1+index*2,3+index*2),16)/255]));
+}
+
+async function createLegalOutput() {
+  if (!state.events || !state.tape) throw Error("Load the cleaned EDL and Archive Tracker first.");
+  const cutType = currentCutType();
+  if (!cutType) throw Error("Enter the cut type before generating Legal Flags.");
+  const legal = legalRows(state.events,state.assets,state.previousLegal,state.legalOverrides,cutType);
+  if (legal.requiredMissing) throw Error(legal.requiredMissing + " Legal Flag field(s) still need an entry (marked *).");
+  const token = await authorize(scopes.write);
+  const title = (state.edl.name || "Episode") + " - Legal Flags";
+  let id = state.output?.id, sheetId = state.output?.sheetId, outputName = state.output?.name;
+  if (!id) {
+    const created = await (await googleFetch(sheets + "?fields=spreadsheetId,properties(title),sheets(properties(sheetId,title))",token,{
+      properties:{title}, sheets:[{properties:{title:"LEGAL FLAGS",gridProperties:{rowCount:legal.rows.length,columnCount:10,frozenRowCount:1}}}]
+    })).json();
+    id = created.spreadsheetId; sheetId = created.sheets?.[0]?.properties?.sheetId; outputName = created.properties?.title || title;
+    if (!id || sheetId === undefined) throw Error("Google Sheets did not return the new Legal Flags sheet.");
+  } else {
+    await googleFetch(sheets + "/" + id + "/values:batchClear",token,{ranges:["'LEGAL FLAGS'!A:J"]});
+  }
+  const range = "'LEGAL FLAGS'!A1:J" + legal.rows.length;
+  await googleFetch(sheets + "/" + id + "/values:batchUpdate",token,{
+    valueInputOption:"RAW",data:[{range,majorDimension:"ROWS",values:legal.rows}]
+  });
+  const requests = [{updateSheetProperties:{properties:{sheetId,gridProperties:{frozenRowCount:1}},fields:"gridProperties.frozenRowCount"}}];
+  requests.push({repeatCell:{range:{sheetId,startRowIndex:1,endRowIndex:Math.max(legal.rows.length,2),startColumnIndex:0,endColumnIndex:10},
+    cell:{userEnteredFormat:{backgroundColor:hexColor("#ffffff"),wrapStrategy:"WRAP"}},fields:"userEnteredFormat.backgroundColor,userEnteredFormat.wrapStrategy"}});
+  requests.push({repeatCell:{range:{sheetId,startRowIndex:0,endRowIndex:1,startColumnIndex:0,endColumnIndex:10},
+    cell:{userEnteredFormat:{backgroundColor:hexColor("#202952"),textFormat:{bold:true,foregroundColor:hexColor("#ffffff")}}},fields:"userEnteredFormat"}});
+  legal.colors.forEach((color,index)=>{
+    if (!color) return;
+    requests.push({repeatCell:{range:{sheetId,startRowIndex:index,endRowIndex:index+1,startColumnIndex:0,endColumnIndex:10},
+      cell:{userEnteredFormat:{backgroundColor:hexColor(color),wrapStrategy:"WRAP"}},fields:"userEnteredFormat.backgroundColor,userEnteredFormat.wrapStrategy"}});
+  });
+  requests.push(...[230,120,180,150,120,190,190,300,150,360].map((pixelSize,index)=>({
+    updateDimensionProperties:{range:{sheetId,dimension:"COLUMNS",startIndex:index,endIndex:index+1},properties:{pixelSize},fields:"pixelSize"}
+  })));
+  await googleFetch(sheets + "/" + id + ":batchUpdate",token,{requests});
+  state.output = {id,name:outputName,sheetId};
+  state.legalDirty = false;
+  $("legalSheetLink").href = "https://docs.google.com/spreadsheets/d/" + id + "/edit#gid=" + sheetId;
+  $("legalSheetLink").hidden = false;
+  $("continueCost").hidden = false;
+  $("finishLegal").hidden = false;
+  $("generateLegal").textContent = "Update Legal Flags Sheet";
+  $("legalExportStatus").textContent = "Legal Flags created in a new Google Sheet. Your source EDL, Archive Tracker, and previous Legal Flags were not changed.";
+}
+
+$("generateLegal").addEventListener("click",()=>run(createLegalOutput,$("legalExportStatus")));
+$("continueCost").addEventListener("click",()=>{
+  if (state.legalDirty) { $("legalExportStatus").textContent = "Update Legal Flags before continuing so the sheet matches your review."; return; }
+  showStep(4);
+});
+$("finishLegal").addEventListener("click",()=>{
+  if (state.output) window.open("https://docs.google.com/spreadsheets/d/" + state.output.id + "/edit#gid=" + state.output.sheetId,"_blank","noopener");
+  $("legalExportStatus").textContent = "Legal review complete. Your new Legal Flags Google Sheet is ready.";
+});
+
 function exportBlockers() {
   const groups = [
-    {step:0,label:"Cleaned EDL",reasons:state.events ? [] : ["Select the cleaned EDL from Google Drive."]},
+    {step:0,label:"Cleaned EDL",reasons:state.events ? [] : ["Select the cleaned EDL from Excel or Google Drive."]},
     {step:1,label:"Archive Tracker",reasons:state.tape ? [] : ["Connect the Archive Tracker’s Google Sheet."]},
-    {step:2,label:"Vendor Review",reasons:[]},
-    {step:3,label:"Unresolved Assets",reasons:[]},
-    {step:4,label:"Final EDL Spot Check",reasons:[]}
+    {step:2,label:"Legal Source Review",reasons:[]},
+    {step:3,label:"Legal Flags",reasons:state.output ? [] : ["Create the Legal Flags Google Sheet before continuing to Cost Review."]},
+    {step:4,label:"Vendor Review",reasons:[]},
+    {step:5,label:"Unresolved Assets",reasons:[]},
+    {step:6,label:"Final EDL Spot Check",reasons:[]}
   ];
   for (const issue of state.result?.missing || []) {
-    if (issue.vendor) groups[2].reasons.push(issue.vendor + " · " + issue.reason);
+    if (issue.vendor) groups[4].reasons.push(issue.vendor + " · " + issue.reason);
     else if (issue.asset) {
       const asset = state.assets.get(issue.asset);
-      groups[3].reasons.push((asset.arc || asset.example) + " · " + issue.reason);
-    } else if (issue.row) groups[4].reasons.push("Num " + issue.row.event + " · " + issue.reason);
+      groups[5].reasons.push((asset.arc || asset.example) + " · " + issue.reason);
+    } else if (issue.row) groups[6].reasons.push("Num " + issue.row.event + " · " + issue.reason);
   }
   const count = state.result?.overlaps.filter(overlapPending).length || 0;
-  if (count) groups[4].reasons.push(count === 1 ? "1 overlap remains to review." : count + " overlaps remain to review.");
+  if (count) groups[6].reasons.push(count === 1 ? "1 overlap remains to review." : count + " overlaps remain to review.");
   return groups.filter(group=>group.reasons.length);
 }
 
 function canExport() {
-  return Boolean(state.result && !state.result.missing.length && !state.result.overlaps.some(overlapPending));
+  return Boolean(state.output && state.result && !state.result.missing.length && !state.result.overlaps.some(overlapPending));
 }
 
 function updateExportButton() {
@@ -582,10 +753,8 @@ function renderReport() {
       '</ul><button type="button" data-review-step="' + step + '">Go to ' + esc(label) + '</button></div>';
   }).join("");
   $("reportContents").hidden = !state.result;
-  const copy = state.edl && !state.edl.id;
-  const destination = !state.edl ? "" : copy ?
-    "This Excel EDL will be copied to Google Sheets before the cost tabs are added." :
-    "The cost tabs will be added to " + state.edl.name + ".";
+  const destination = state.output ? "Cost tabs will be appended to the new Legal Flags Google Sheet: " + state.output.name + "." :
+    "Create Legal Flags first; Cost Tracker and Cost by Source will be appended to that same new Google Sheet.";
   const skipped = state.result?.overlaps.filter(pair=>overlapLabel(pair) === "Skipped").length || 0;
   const skipNote = skipped === 1 ? "1 skipped overlap is included in this estimate." :
     skipped ? skipped + " skipped overlaps are included in this estimate." : "";
@@ -612,8 +781,21 @@ function refresh() {
   $("exportStatus").textContent = "";
   if (state.events && state.tape) {
     state.assets = prepare(state.events,state.tape,state.grid,state.corrections);
-    state.result = calculate(state.events,state.assets,state.settings,state.excluded,
+    const costCorrections = new Map(state.corrections);
+    for (const asset of state.assets.values()) {
+      const sourceOverride = state.legalOverrides.get("source:" + key(asset.vendor)) || {};
+      const arcOverride = state.legalOverrides.get(asset.arc || asset.assetId) || {};
+      const updates = {...(costCorrections.get(asset.assetId)||{})};
+      if (sourceOverride.sourceName && sourceOverride.sourceName !== asset.vendor) updates.vendor = sourceOverride.sourceName;
+      const classification = arcOverride.classification || sourceOverride.classification;
+      if (classification) updates.classification = classification;
+      if (Object.keys(updates).length) costCorrections.set(asset.assetId,updates);
+    }
+    state.costAssets = prepare(state.events,state.tape,state.grid,costCorrections);
+    state.result = calculate(state.events,state.costAssets,state.settings,state.excluded,
       Number($("sequenceFps").value),state.adjustments);
+  } else {
+    state.assets = new Map(); state.costAssets = new Map(); state.result = null;
   }
   drawStep();
 }
@@ -624,8 +806,8 @@ function stepMessage(message) {
 
 function updateNav() {
   $("backStep").disabled = state.step === 0 || state.busy;
-  $("nextStep").hidden = state.step === panels.length - 1;
-  $("skipStep").hidden = state.step === panels.length - 1;
+  $("nextStep").hidden = state.step === panels.length - 1 || state.step === 3;
+  $("skipStep").hidden = state.step !== 6;
   $("skipStep").disabled = Boolean(state.busy);
   $("nextStep").disabled = Boolean(state.busy);
 }
@@ -637,7 +819,7 @@ function drawStep() {
     else item.removeAttribute("aria-current");
   });
   updateNav();
-  [null,null,renderVendors,renderAssets,renderSpot,renderReport][state.step]?.();
+  [null,null,renderLegalReview,updateLegalPreview,renderVendors,renderAssets,renderSpot,renderReport][state.step]?.();
 }
 
 function navigate(change, skip = false) {
@@ -651,13 +833,17 @@ function navigate(change, skip = false) {
       stepMessage("Connect an Archive Tracker before continuing.");
       return;
     }
-    if (state.step === 4 && state.result?.overlaps.some(overlapPending)) {
+    if (state.step === 3 && !state.output) {
+      stepMessage("Create the Legal Flags Google Sheet, then choose Finish or Continue to Cost Review.");
+      return;
+    }
+    if (state.step === 6 && state.result?.overlaps.some(overlapPending)) {
       stepMessage("Review the remaining overlaps or choose Skip to keep them in the estimate.");
       return;
     }
   }
   let changed = false;
-  if (state.step === 2) {
+  if (state.step === 4) {
     rememberVendorCards();
     for (const form of $("vendorCards").querySelectorAll('form[data-dirty="true"]')) {
       if (!form.reportValidity()) return;
@@ -665,7 +851,8 @@ function navigate(change, skip = false) {
       changed = true;
     }
   }
-  if (state.step === 4 && skip) {
+  if (state.step === 2) changed = true;
+  if (state.step === 6 && skip) {
     for (const pair of state.result?.overlaps.filter(overlapPending) || []) {
       state.overlapDecisions.set(overlapKey(pair),"Skipped");
       changed = true;
@@ -685,55 +872,6 @@ function showStep(step,recalculate = false) {
 $("backStep").addEventListener("click",()=>navigate(-1));
 $("nextStep").addEventListener("click",()=>navigate(1));
 $("skipStep").addEventListener("click",()=>navigate(1,true));
-
-function excelMime(name) {
-  if (/\.xls$/i.test(name)) return "application/vnd.ms-excel";
-  if (/\.xlsm$/i.test(name)) return "application/vnd.ms-excel.sheet.macroEnabled.12";
-  return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-}
-
-async function convertExcel(edl,token) {
-  const {blob,name} = edl;
-  const mime = excelMime(name);
-  const sessionStart = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name";
-  let offset = 0;
-  if (edl.uploadUrl) {
-    const status = await googleRequest(edl.uploadUrl,token,{
-      method:"PUT", headers:{"Content-Range":"bytes */" + blob.size}
-    },[308,404,410]);
-    if (status.ok) return status.json();
-    if (status.status === 308) {
-      const last = status.headers.get("Range")?.match(/^bytes=0-(\d+)$/)?.[1];
-      offset = last === undefined ? 0 : Number(last) + 1;
-    } else {
-      edl.uploadUrl = "";
-    }
-  }
-  if (!edl.uploadUrl) {
-    const response = await googleRequest(sessionStart,token,{
-      method:"POST",
-      headers:{"Content-Type":"application/json","X-Upload-Content-Type":mime,
-        "X-Upload-Content-Length":String(blob.size)},
-      body:JSON.stringify({name:name.replace(/\.(xlsx?|xlsm)$/i,"") + " - Cost Review",
-        mimeType:"application/vnd.google-apps.spreadsheet"})
-    });
-    const location = response.headers.get("Location");
-    if (!location) throw Error("Google Drive did not return an upload link. Retry the Excel conversion.");
-    const url = new URL(location,sessionStart);
-    if (url.origin !== "https://www.googleapis.com" || !url.pathname.endsWith("/drive/v3/files")) {
-      throw Error("Google Drive returned an unexpected upload address.");
-    }
-    edl.uploadUrl = url.href;
-  }
-  if (offset >= blob.size) throw Error("Google Drive is still processing the Excel workbook. Retry in a moment.");
-  const completed = await googleRequest(edl.uploadUrl,token,{
-    method:"PUT",
-    headers:{"Content-Type":mime,"Content-Range":"bytes " + offset + "-" + (blob.size - 1) + "/" + blob.size},
-    body:blob.slice(offset)
-  },[308]);
-  if (!completed.ok) throw Error("The Excel upload is incomplete. Click Add Cost Tabs to EDL to resume.");
-  return completed.json();
-}
 
 async function writeCostTabs(id,result,token) {
   const workbookUrl = sheets + "/" + id;
@@ -758,34 +896,15 @@ async function writeCostTabs(id,result,token) {
 }
 
 $("exportReport").addEventListener("click",()=>run(async()=>{
-  if (!canExport()) throw Error("Complete the pending reviews before export.");
-  const edl = state.edl;
+  if (!canExport()) throw Error("Create Legal Flags and complete the pending cost reviews before exporting.");
   const perSecond = state.result.rows.some(row=>row.archival && row.basis === "Per Second");
-  const reportNames = perSecond ? ["cost by source","cost tracker",key(vendorReportTitle)] :
-    ["cost by source","cost tracker"];
-  const needsCopy = !edl.id;
-  if (needsCopy) {
-    const collision = edl.tabs.find(tab=>reportNames.includes(key(tab)));
-    if (collision) throw Error('The Excel EDL already has a tab named "' + collision +
-      '". Rename the tab in Excel and reload the file before adding the cost tabs.');
-  }
-  const token = await authorize(needsCopy ? scopes.write + " " + scopes.create : scopes.write);
-  if (needsCopy) {
-    $("exportStatus").textContent = "Converting the Excel EDL to Google Sheets…";
-    const copy = await convertExcel(edl,token);
-    if (!copy.id) throw Error("Google Drive did not return a spreadsheet ID for the converted EDL.");
-    edl.id = copy.id;
-    edl.name = copy.name || edl.name;
-    edl.blob = null;
-    edl.uploadUrl = "";
-    renderReport();
-  }
-  $("exportStatus").textContent = "Writing cost tabs to the EDL…";
-  const summaryId = await writeCostTabs(edl.id,state.result,token);
-  $("reportLink").href = "https://docs.google.com/spreadsheets/d/" + edl.id + "/edit#gid=" + summaryId;
+  const token = await authorize(scopes.write);
+  $("exportStatus").textContent = "Appending cost tabs to the Legal Flags Google Sheet…";
+  const summaryId = await writeCostTabs(state.output.id,state.result,token);
+  $("reportLink").href = "https://docs.google.com/spreadsheets/d/" + state.output.id + "/edit#gid=" + summaryId;
   $("reportLink").hidden = false;
   const added = perSecond ? "Cost by Source, Cost Tracker, and Vendor Report" : "Cost by Source and Cost Tracker";
-  $("exportStatus").textContent = added + " added to " + edl.name + ".";
+  $("exportStatus").textContent = added + " added to " + state.output.name + ". The cleaned EDL and source trackers remain unchanged.";
 },$("exportStatus")));
 
 const incoming = new URLSearchParams(location.search).get("edl");
