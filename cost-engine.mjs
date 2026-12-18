@@ -75,7 +75,7 @@ export function clearance(value) {
   return "";
 }
 
-export function readTape(values) {
+export function readTape(values, formulaValues = []) {
   const rows = records(values, {
     arc: ["ARC Number", "ARC", "Archival ID"],
     finalName: ["Final File Name", "Renamed File Name", "File Name"],
@@ -88,12 +88,20 @@ export function readTape(values) {
   }, ["finalName", "vendor"], "The Tape Log");
   return groups(rows.map(row => ({
     ...row, arc: arcOf(row.arc) || arcOf(row.finalName),
+    sourceLink: tapeSourceLink(formulaValues[row.sheetRow - 1]?.[14] || values[row.sheetRow - 1]?.[14]),
     media: /^(f|ftg|video|footage|audio)$/i.test(row.media) ? "Footage" :
       /^(s|still|stills|photo|image)$/i.test(row.media) ? "Still" : "",
     classification: clearance(row.classification),
     licensingStatus: row.licensingStatus,
     custom: number(row.custom)
   })).filter(row => row.arc), row => row.arc);
+}
+
+function tapeSourceLink(value) {
+  const text = clean(value);
+  const hyperlink = text.match(/^\s*=HYPERLINK\(\s*"((?:[^"]|"")+)"/i);
+  const link = hyperlink ? hyperlink[1].replaceAll('""','"') : text;
+  return /^https?:\/\//i.test(link) ? link : "";
 }
 
 export function rateType(value) {

@@ -243,10 +243,19 @@ test("report headers match the edit order, and graphics and AI are yellow while 
   const [tracker] = reportTabs(run());
   assert.deepEqual(tracker.values[0],["Num","File Name","Source","Media","Track","Src In","Src Out","Prog In","Prog Out",
     "Src Duration","Source File Name","Billing Method","Billable Duration","Rate","Cost"]);
-  assert.deepEqual(tracker.values[1].slice(2,5),["Stock","S","A"]);
+  assert.deepEqual(tracker.values[1].slice(2,5),["Public Domain - Stock","S","A"]);
   assert.deepEqual(tracker.colors,[null,COLORS[1],"#fff2cc","#fff2cc","#ffffff","#ffffff"]);
   assert.equal(run().missing.length,0);
   assert.equal(sheetRequests([tracker])[0].updateCells.rows[4].values[0].userEnteredFormat.backgroundColor.red,1);
+});
+
+test("Tape Log source links are read from column O, including HYPERLINK formulas",()=>{
+  const header=["ARC Number","Final File Name","Vendor/Source",,,,,,,,,,,,,"Link"];
+  const row=["ARC1","ARC1.mov","Stock",,,,,,,,,,,,,"Open"];
+  const formula=[[],[,,,,,,,,,,,,,, '=HYPERLINK("https://example.com/source","Open")']];
+  assert.equal(readTape([header,row],formula).get("ARC1")[0].sourceLink,"https://example.com/source");
+  row[14]="https://example.com/plain";
+  assert.equal(readTape([header,row]).get("ARC1")[0].sourceLink,"https://example.com/plain");
 });
 
 

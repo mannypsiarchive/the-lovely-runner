@@ -1,10 +1,10 @@
 import {
   RATE_TYPES, CLASSES, clean, key, number, readEdl, readTape, readTrackerVendors,
   prepare, calculate, mediaPricing, resolveArc
-} from "./cost-engine.mjs?v=1.6";
-import { reportTabs, planCostTabs, vendorReportTitle } from "./cost-sheet.mjs?v=1.6";
+} from "./cost-engine.mjs?v=1.7";
+import { reportTabs, planCostTabs, vendorReportTitle } from "./cost-sheet.mjs?v=1.7";
 import { readPreviousLegal, readGenericLegalFlags, legalEntities, legalRows, defaultLegalFlag,
-  LEGAL_CLASSES, legalClassification, costClassification } from "./legal-engine.mjs?v=1.6";
+  LEGAL_CLASSES, legalClassification, costClassification, formatLegalSourceName } from "./legal-engine.mjs?v=1.7";
 
 const $ = id => document.getElementById(id);
 const esc = input => String(input ?? "").replace(/[&<>"']/g, c => ({
@@ -100,13 +100,13 @@ async function sheetsWorkbook(id, token) {
     name:meta.properties.title,
     id,
     tabs:meta.sheets.map(sheet => sheet.properties.title),
-    read:name => sheetValues(id, name, token)
+    read:(name, renderOption) => sheetValues(id, name, token, renderOption)
   };
 }
 
-async function sheetValues(id, name, token) {
+async function sheetValues(id, name, token, renderOption = "FORMATTED_VALUE") {
   const range = "'" + name.replaceAll("'", "''") + "'";
-  const url = sheets + "/" + id + "/values/" + encodeURIComponent(range) + "?valueRenderOption=FORMATTED_VALUE";
+  const url = sheets + "/" + id + "/values/" + encodeURIComponent(range) + "?valueRenderOption=" + renderOption;
   return (await (await googleFetch(url, token)).json()).values || [];
 }
 
@@ -167,8 +167,8 @@ async function loadBook(kind, book) {
     const tapeTab = findTab(book, ["Tape Log"]);
     const vendorTab = findTab(book, [trackerTab]);
     if (!tapeTab || !vendorTab) throw Error("The Archive Tracker needs both Tape Log and Vendor Info and Rates tabs.");
-    const [tapeRows, vendorRows] = await Promise.all([book.read(tapeTab), book.read(vendorTab)]);
-    const tape = readTape(tapeRows);
+    const [tapeRows, vendorRows, tapeFormulas] = await Promise.all([book.read(tapeTab), book.read(vendorTab), book.read(tapeTab,"FORMULA")]);
+    const tape = readTape(tapeRows,tapeFormulas);
     if (!tape.size) throw Error("The Tape Log contains no recognized ARC entries.");
     const grid = readTrackerVendors(vendorRows);
     if (!grid.length) throw Error("Vendor Info and Rates contains no vendors.");
@@ -279,6 +279,7 @@ function renderLegalReview() {
       (row.row ? ' <small>(row ' + row.row + ')</small>' : '') + '</li>').join('') + '</ul>';
   const sourceCards = sources.map(source=>{
     const id = 'source:' + source.id, saved = state.legalOverrides.get(id) || {};
+    const ignored = Boolean(saved.ignoreNonArchival);
     const sourceArcs = arcs.filter(arc=>arc.sourceId===source.id);
     const inferred = sourceArcs.map(arc=>legalClassification(arc.classification,source.source)).find(Boolean) || "";
     const generic = state.genericLegalFlags.get(source.id) || "";
@@ -305,8 +306,9 @@ function renderLegalReview() {
     return '<article class="cost-item legal-source" data-legal-container data-legal-id="' + esc(id) + '"><h3>' + esc(source.source) + '</h3>' +
       '<div class="cost-fields"><label><span>Source Name</span>' + input('sourceName',saved.sourceName ?? source.source,'') + '</label>' +
       '<label><span>Source classification</span>' + classificationSelect(saved.classification || inferred) + '</label>' +
-      '<label><span>Source Legal Flag' + (defaultFlag.required && !saved.flag ? ' *' : '') + '</span>' + input('flag',flag,'Generic legal flag from Vendors List') +
-      (defaultFlag.required && !saved.flag ? '<small>' + esc(defaultFlag.message) + '</small>' : '') + '</label></div>' +
+      '<label><span>Source Legal Flag' + (defaultFlag.required && !saved.flag && !ignored ? ' *' : '') + '</span>' + input('flag',flag,'Generic legal flag from Vendors List') +
+      (defaultFlag.required && !saved.flag && !ignored ? '<small>' + esc(defaultFlag.message) + '</small>' : '') + '</label></div>' +
+      (source.id === 'unassigned source' ? '<label class="cost-check"><input type="checkbox" data-ignore-source="true"' + (ignored ? ' checked' : '') + '> Ignore this unassigned source as non-archival</label>' : '') +
       (generic ? '<p><small>Generic Legal Flag from Vendors List, column E: ' + esc(generic) + '</small></p>' : '') +
       '<details><summary>Previous legal history' + (source.conflict || source.hasClipConflict ? ' · CONFLICT' : '') + '</summary>' + history(source) + '</details>' +
       '<details class="legal-clip-list"><summary>Individual Clip Review (' + sourceEvents.length + ' EDL clip(s))</summary>' +
@@ -331,6 +333,15 @@ $("legalReviewCards").addEventListener("input",event=>{
   state.legalOverrides.set(id,{...(state.legalOverrides.get(id)||{}),[control.dataset.legalProp]:control.value});
   state.legalDirty = true;
   updateLegalPreview();
+});
+$("legalReviewCards").addEventListener("change",event=>{
+  if (!event.target.matches('[data-ignore-source]')) return;
+  const container = event.target.closest('[data-legal-container]');
+  const id = container?.dataset.legalId;
+  if (!id) return;
+  state.legalOverrides.set(id,{...(state.legalOverrides.get(id)||{}),ignoreNonArchival:event.target.checked});
+  state.legalDirty = true;
+  refresh();
 });
 
 function check(label, name, value) {
@@ -694,6 +705,11 @@ async function createLegalOutput() {
     valueInputOption:"RAW",data:[{range,majorDimension:"ROWS",values:legal.rows}]
   });
   const requests = [{updateSheetProperties:{properties:{sheetId,gridProperties:{frozenRowCount:1}},fields:"gridProperties.frozenRowCount"}}];
+  legal.rows.slice(1).forEach((row,index)=>{
+    if (!/^https?:\/\//i.test(row[7] || "")) return;
+    const url = row[7].replaceAll('"','""');
+    requests.push({updateCells:{range:{sheetId,startRowIndex:index+1,endRowIndex:index+2,startColumnIndex:7,endColumnIndex:8},rows:[{values:[{userEnteredValue:{formulaValue:'=HYPERLINK("' + url + '","Open Source")'}}]}],fields:"userEnteredValue"}});
+  });
   requests.push({repeatCell:{range:{sheetId,startRowIndex:1,endRowIndex:Math.max(legal.rows.length,2),startColumnIndex:0,endColumnIndex:columns},
     cell:{userEnteredFormat:{backgroundColor:hexColor("#ffffff"),wrapStrategy:"WRAP"}},fields:"userEnteredFormat.backgroundColor,userEnteredFormat.wrapStrategy"}});
   requests.push({repeatCell:{range:{sheetId,startRowIndex:0,endRowIndex:1,startColumnIndex:0,endColumnIndex:columns},
@@ -703,7 +719,7 @@ async function createLegalOutput() {
     requests.push({repeatCell:{range:{sheetId,startRowIndex:index,endRowIndex:index+1,startColumnIndex:0,endColumnIndex:columns},
       cell:{userEnteredFormat:{backgroundColor:hexColor(color),wrapStrategy:"WRAP"}},fields:"userEnteredFormat.backgroundColor,userEnteredFormat.wrapStrategy"}});
   });
-  requests.push(...[70,210,360,120,190,240,120,140,140,300,150,360].map((pixelSize,index)=>({
+  requests.push(...[70,300,260,140,140,240,320,220].map((pixelSize,index)=>({
     updateDimensionProperties:{range:{sheetId,dimension:"COLUMNS",startIndex:index,endIndex:index+1},properties:{pixelSize},fields:"pixelSize"}
   })));
   await googleFetch(sheets + "/" + id + ":batchUpdate",token,{requests});
@@ -798,8 +814,9 @@ function refresh() {
     state.assets = prepare(state.events,state.tape,state.grid,state.corrections);
     const costCorrections = new Map(state.corrections);
     for (const asset of state.assets.values()) {
-      const sourceOverride = state.legalOverrides.get("source:" + key(asset.vendor)) || {};
+      const sourceOverride = state.legalOverrides.get("source:" + key(asset.vendor || "Unassigned source")) || {};
       const updates = {...(costCorrections.get(asset.assetId)||{})};
+      if (sourceOverride.ignoreNonArchival) { asset.skip = true; updates.skip = true; }
       if (sourceOverride.sourceName && sourceOverride.sourceName !== asset.vendor) updates.vendor = sourceOverride.sourceName;
       const classification = costClassification(sourceOverride.classification);
       if (classification) updates.classification = classification;

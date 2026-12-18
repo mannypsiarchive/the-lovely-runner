@@ -1,4 +1,4 @@
-import { clean, key, arcOf, clearance, CLASSES, COLORS } from "./cost-engine.mjs?v=1.6";
+import { clean, key, arcOf, clearance, CLASSES, COLORS } from "./cost-engine.mjs?v=1.7";
 
 export const LEGAL_CLASSES = [
   "A+E Materials Release",
@@ -82,14 +82,21 @@ export function costClassification(value) {
   return "";
 }
 
+export function formatLegalSourceName(name, classification) {
+  const source = clean(name).replace(/^(?:Fair Use|Public Domain)\s*-\s*/i, "");
+  if (classification === LEGAL_CLASSES[1]) return "Public Domain - " + source;
+  if (classification === LEGAL_CLASSES[2]) return "Fair Use - " + source;
+  return source;
+}
+
 export function legalEntities(events, assets, previous = [], overrides = new Map()) {
   const sourceMap = new Map(), arcMap = new Map();
   for (const event of events.filter(row => row.archival)) {
     const asset = assets.get(event.assetId);
-    if (!asset || asset.skip) continue;
-    const baseSource = clean(asset.vendor || event.vendor || "Unassigned source");
+    const baseSource = clean(asset?.vendor || event.vendor || "Unassigned source");
+    const sourceOverride = overrides.get("source:" + key(baseSource)) || {};
+    if (!asset || (asset.skip && !sourceOverride.ignoreNonArchival)) continue;
     const sourceId = key(baseSource);
-    const sourceOverride = overrides.get("source:" + sourceId) || {};
     const source = clean(sourceOverride.sourceName || baseSource);
     const arc = asset.arc || event.arc || "";
     const id = arc || event.assetId;
@@ -173,7 +180,7 @@ export function legalRows(events,assets,previous,overrides,cutType,genericFlags 
   ]));
   const outputEvents = events.filter(event=>event.archival && !assets.get(event.assetId)?.skip)
     .sort((a,b)=>timeValue(a.dstIn)-timeValue(b.dstIn) || a.id-b.id);
-  const rows = [["Num","Source","File Name","ARC","Classification","Legal Flag","Cut Type","Show Time In","Show Time Out","Previous Approval / Response","Historical Conflict","Historical Legal Notes"]];
+  const rows = [["Num","File Name","Source","Time In","Time Out","Legal Flag","Legal Flag Response","Source Link"]];
   const colors = [null];
   const requiredSources = new Set();
   for (const event of outputEvents) {
@@ -182,7 +189,7 @@ export function legalRows(events,assets,previous,overrides,cutType,genericFlags 
     const sourceId = key(baseSource);
     const source = sourceById.get(sourceId);
     const sourceOverride = overrides.get("source:" + sourceId) || {};
-    const sourceName = clean(sourceOverride.sourceName || source?.source || baseSource);
+    const reviewedSourceName = clean(sourceOverride.sourceName || source?.source || baseSource);
     const generic = genericFlags.get(sourceId) || "";
     const sourceDefault = defaultLegalFlag(source || {},cutType,generic);
     const sourceFlag = sourceOverride.flag ?? (sourceDefault.required ? "" : sourceDefault.value);
@@ -190,18 +197,17 @@ export function legalRows(events,assets,previous,overrides,cutType,genericFlags 
     const arc = arcByEvent.get(event.id);
     const arcOverride = {...(overrides.get(arc?.id || asset.arc || event.assetId) || {}),
       ...(overrides.get("event:" + event.id) || {})};
-    const inferred = legalClassification(asset.classification,sourceName);
+    const inferred = legalClassification(asset.classification,reviewedSourceName);
     const sourceClass = sourceOverride.classification || sourceClassDefaults.get(sourceId) || inferred;
     const classification = arcOverride.classification || sourceClass;
     const clipDefault = arc ? defaultLegalFlag(arc,cutType) : sourceDefault;
     const flag = arcOverride.flag ?? (clipDefault.approved ? clipDefault.value : sourceFlag || clipDefault.value);
     const history = arc?.history || source?.history || [];
-    const responses = [...new Set(history.map(row=>[row.flag,row.response].filter(Boolean).join(" · ")).filter(Boolean))].join(" | ");
-    const notes = [...new Set(history.map(row=>row.notes).filter(Boolean))].join(" | ");
-    const conflict = arc?.conflict || source?.conflict;
+    const priorResponse = stageCode(cutType) === "RC" ? "" : [...new Set(history.flatMap(row=>[row.flag,row.response,row.notes]).filter(Boolean))].join(" | ");
     const showIn = arcOverride.showIn ?? event.dstIn;
     const showOut = arcOverride.showOut ?? event.dstOut;
-    rows.push([event.event,sourceName,event.reel,asset.arc || event.arc || "",classification,flag,cutType || "",showIn,showOut,responses,conflict ? "CONFLICT" : "",notes]);
+    const outputSourceName = formatLegalSourceName(reviewedSourceName,classification);
+    rows.push([event.event,event.reel,outputSourceName,showIn,showOut,flag,priorResponse,asset.sourceLink || ""]);
     const colorClass = classification === LEGAL_CLASSES[1] ? CLASSES[1] : classification === LEGAL_CLASSES[2] ? CLASSES[2] :
       classification === LEGAL_CLASSES[0] || classification === LEGAL_CLASSES[3] ? CLASSES[0] : "";
     colors.push(COLORS[CLASSES.indexOf(colorClass)] || "#ffffff");
@@ -209,4 +215,4 @@ export function legalRows(events,assets,previous,overrides,cutType,genericFlags 
   return {rows,colors,sources,arcs,requiredMissing:requiredSources.size};
 }
 
-export const legalHeader = ["Num","Source","File Name","ARC","Classification","Legal Flag","Cut Type","Show Time In","Show Time Out","Previous Approval / Response","Historical Conflict","Historical Legal Notes"];
+export const legalHeader = ["Num","File Name","Source","Time In","Time Out","Legal Flag","Legal Flag Response","Source Link"];

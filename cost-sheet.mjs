@@ -1,4 +1,4 @@
-import { CLASSES, COLORS, key } from "./cost-engine.mjs?v=1.4";
+import { CLASSES, COLORS, key } from "./cost-engine.mjs?v=1.7";
 
 const currency = {type:"CURRENCY", pattern:'"$"#,##0.00;("$"#,##0.00)'};
 const decimal = {type:"NUMBER", pattern:"0.0000"};
@@ -7,6 +7,13 @@ const rateLabel = new Intl.NumberFormat("en-US", {style:"currency",currency:"USD
 const quantityLabel = new Intl.NumberFormat("en-US", {maximumFractionDigits:4});
 const total = (sources, field) => sources.reduce((sum, item) => sum + item[field], 0);
 export const vendorReportTitle = "VENDOR REPORT";
+
+function reportSourceName(name, classification) {
+  const source = String(name || "").replace(/^(?:Fair Use|Public Domain)\s*-\s*/i, "");
+  if (classification === "Fair Use") return "Fair Use - " + source;
+  if (classification === "Public Domain") return "Public Domain - " + source;
+  return source;
+}
 
 function rowColor(row, asset) {
   if (["graphics", "ai generated material"].includes(key(row.category))) return "#fff2cc";
@@ -52,12 +59,13 @@ export function reportTabs(result) {
     widths:[76,380,225,70,60,96,96,96,96,108,240,130,124,92,110]
   };
   const byVendor = new Map();
+  const vendorClasses = new Map();
   for (const row of result.rows) {
     const asset = row.archival ? row.asset : null;
     const media = ({Footage:"F", Still:"S"})[asset?.media] || "";
     const rate = asset && row.rate !== null && row.rate !== undefined ? row.rate : "";
     const billing = row.basis === "Per Second";
-    const values = [row.event,row.reel,asset?.vendor || (row.asset?.skip ? "Non-Archival" : row.category),
+    const values = [row.event,row.reel,asset ? reportSourceName(asset.vendor,asset.classification) : (row.asset?.skip ? "Non-Archival" : row.category),
       media,reportTrack(row.track),row.srcIn,row.srcOut,row.dstIn,row.dstOut,row.duration,
       asset?.original || "",asset ? row.basis : "",billing ? row.seconds : "",rate,row.cost];
     const color = rowColor(row,asset);
@@ -65,6 +73,8 @@ export function reportTabs(result) {
     tracker.colors.push(color);
     if (!asset?.vendor) continue;
     const vendor = key(asset.vendor);
+    if (!vendorClasses.has(vendor)) vendorClasses.set(vendor,new Set());
+    vendorClasses.get(vendor).add(asset.classification);
     if (!byVendor.has(vendor)) byVendor.set(vendor,{name:asset.vendor,rows:[],timed:[]});
     const entry = byVendor.get(vendor);
     entry.rows.push(row);
@@ -81,7 +91,9 @@ export function reportTabs(result) {
   const data = result.sources;
   for (const item of data) {
     const [quantity,price] = summarizeBilling(byVendor.get(key(item.name))?.rows || []);
-    summary.values.push([item.name,quantity,price,item.licensing,item.minimum,item.mastering,item.total,item.notes]);
+    const classes = vendorClasses.get(key(item.name)) || new Set();
+    const displayClass = classes.size === 1 ? [...classes][0] : "";
+    summary.values.push([reportSourceName(item.name,displayClass),quantity,price,item.licensing,item.minimum,item.mastering,item.total,item.notes]);
   }
   summary.sectionRows = new Set([summary.values.length]);
   summary.values.push(["Episode total","","",total(data,"licensing"),
